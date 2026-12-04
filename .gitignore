@@ -67,3 +67,14 @@ fastlane/test_output
 # Logs
 #
 *.log
+
+# Segredos (a chave da API fica no Keychain, nunca no repositório)
+.env
+.env.*
+*.env
+*.pem
+*.p8
+*.key
+secrets/
+api_key*
+.anthropic*

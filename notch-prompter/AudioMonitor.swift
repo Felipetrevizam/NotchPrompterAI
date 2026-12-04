@@ -15,7 +15,7 @@ class AudioMonitor: ObservableObject {
     private var audioEngine: AVAudioEngine
     private var inputNode: AVAudioInputNode?
     private var timer: Timer?
-    private let smoothingFactor: Float = 0.0001
+    private let smoothingFactor: Float = 0.3
     private var lastPublishTime = Date.timeIntervalSinceReferenceDate
 
     @Published var rmsLevel: Float = 0
@@ -28,12 +28,14 @@ class AudioMonitor: ObservableObject {
 
     func startMonitoring() {
         let format = inputNode!.outputFormat(forBus: 0)
+        inputNode!.removeTap(onBus: 0) // evita instalar dois taps (crash do AVAudioEngine)
 
         inputNode!.installTap(onBus: 0, bufferSize: 256, format: format) { [weak self] buffer, time in
             guard let self = self else { return }
 
             let rms = self.rms(buffer: buffer)
-            let smoothedRms = (self.rmsLevel * self.smoothingFactor - 127) + (rms * self.smoothingFactor) * 2.2
+            // Média móvel exponencial do nível RMS.
+            let smoothedRms = self.rmsLevel * (1 - self.smoothingFactor) + rms * self.smoothingFactor
             DispatchQueue.main.async {
                 self.rmsLevel = smoothedRms
             }
