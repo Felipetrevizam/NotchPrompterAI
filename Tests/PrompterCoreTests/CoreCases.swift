@@ -48,7 +48,8 @@ enum CoreCases {
         ("DOCX: texto por parágrafo", docxText),
         ("roteiro com cabeçalhos [Slide N]", scriptBuilder),
         ("SSE: text_delta, stop_reason e erro", sseDecoding),
-        ("corpo da requisição do Claude", requestBody)
+        ("corpo da requisição do Claude", requestBody),
+        ("seletor de modelos", modelPicker)
     ]
 
     static func normalization() throws {
@@ -252,6 +253,18 @@ enum CoreCases {
                   "mensagem do usuário com contexto")
         // JSON serializável
         _ = try JSONSerialization.data(withJSONObject: body)
+    }
+
+    static func modelPicker() throws {
+        try checkEqual(ClaudeProtocol.model(withID: nil).id, "claude-opus-5-5")
+        try checkEqual(ClaudeProtocol.model(withID: "claude-opus-5").id, "claude-opus-5-5") // valor antigo
+        try checkEqual(ClaudeProtocol.model(withID: "claude-haiku-5-5").name, "Claude Haiku 5.5")
+        try check(!ClaudeProtocol.model(withID: "claude-haiku-5-5").supportsServerFallbacks, "Haiku sem fallbacks")
+        try check(ClaudeProtocol.model(withID: "claude-sonnet-5-5").supportsServerFallbacks, "Sonnet com fallbacks")
+        let noEffort = ClaudeProtocol.requestBody(model: "claude-fable-5-2", knowledgeBase: "", userText: "x",
+                                                  useFallbacks: true, lowEffort: false)
+        try check(noEffort["output_config"] == nil, "sem output_config quando lowEffort == false")
+        try checkEqual(noEffort["fallbacks"] as? String, "default")
     }
 
     static func unwrap<T>(_ value: T?, file: StaticString = #fileID, line: UInt = #line) throws -> T {

@@ -69,6 +69,12 @@ final class PrompterViewModel: ObservableObject {
     /// Quantos caracteres do roteiro já foram lidos (para esmaecer e posicionar).
     @Published var readCharacterCount: Int = 0
     @Published var followStatus: String = ""
+    /// Problema que impede seguir a fala (mostrado com botão para os Ajustes).
+    @Published var followIssue: TranscriberIssue?
+    /// Últimas palavras reconhecidas do microfone.
+    @Published var lastHeard: String = ""
+    /// Palavras ouvidas desde o último avanço do cursor (para avisar quando nada bate).
+    @Published var wordsSinceAdvance: Int = 0
     var aligner = SpeechAligner(script: "")
     var carryWords: [String] = []
     let micTranscriber = LiveTranscriber()

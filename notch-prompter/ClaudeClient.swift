@@ -29,23 +29,43 @@ final class ClaudeClient {
         return URLSession(configuration: config)
     }()
 
+    /// Variações da requisição, da preferida à mais simples. Se a API recusar um parâmetro
+    /// (400 citando "fallback" ou "effort"), tenta a próxima sem ele.
+    private func variants(for model: String) -> [(fallbacks: Bool, lowEffort: Bool)] {
+        let supportsFallbacks = ClaudeProtocol.model(withID: model).supportsServerFallbacks
+        var list: [(Bool, Bool)] = []
+        if supportsFallbacks { list.append((true, true)) }
+        list.append((false, true))
+        list.append((false, false))
+        return list
+    }
+
+    private func shouldRetry(_ error: Error) -> Bool {
+        guard case ClientError.http(400, let body) = error else { return false }
+        let lower = body.lowercased()
+        return lower.contains("fallback") || lower.contains("effort") || lower.contains("output_config")
+    }
+
     /// Envia uma pergunta e chama `onEvent` (na main thread) a cada pedaço de texto.
     func stream(model: String, apiKey: String, knowledgeBase: String, userText: String,
                 onEvent: @escaping (Event) -> Void) async throws {
-        do {
-            try await streamOnce(model: model, apiKey: apiKey, knowledgeBase: knowledgeBase,
-                                 userText: userText, useFallbacks: true, onEvent: onEvent)
-        } catch ClientError.http(400, let body) where body.contains("fallback") {
-            // Conta/plataforma sem o recurso de fallback no servidor: tenta sem ele.
-            try await streamOnce(model: model, apiKey: apiKey, knowledgeBase: knowledgeBase,
-                                 userText: userText, useFallbacks: false, onEvent: onEvent)
+        let options = variants(for: model)
+        for (index, option) in options.enumerated() {
+            do {
+                try await streamOnce(model: model, apiKey: apiKey, knowledgeBase: knowledgeBase, userText: userText,
+                                     useFallbacks: option.fallbacks, lowEffort: option.lowEffort, onEvent: onEvent)
+                return
+            } catch where index < options.count - 1 && shouldRetry(error) {
+                continue
+            }
         }
     }
 
     private func streamOnce(model: String, apiKey: String, knowledgeBase: String, userText: String,
-                            useFallbacks: Bool, onEvent: @escaping (Event) -> Void) async throws {
+                            useFallbacks: Bool, lowEffort: Bool, onEvent: @escaping (Event) -> Void) async throws {
         let body = ClaudeProtocol.requestBody(model: model, knowledgeBase: knowledgeBase, userText: userText,
-                                              maxTokens: 2048, stream: true, useFallbacks: useFallbacks)
+                                              maxTokens: 2048, stream: true, useFallbacks: useFallbacks,
+                                              lowEffort: lowEffort)
         let request = try makeRequest(body: body, apiKey: apiKey, useFallbacks: useFallbacks)
         let (bytes, response) = try await session.bytes(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -73,14 +93,15 @@ final class ClaudeClient {
     /// Aquece o cache da base de conhecimento: mesma requisição, sem stream e com max_tokens 0.
     /// Erros são ignorados.
     func warmCache(model: String, apiKey: String, knowledgeBase: String) async {
-        for useFallbacks in [true, false] {
+        for option in variants(for: model) {
             let body = ClaudeProtocol.requestBody(model: model, knowledgeBase: knowledgeBase, userText: "ok",
-                                                  maxTokens: 0, stream: false, useFallbacks: useFallbacks)
-            guard let request = try? makeRequest(body: body, apiKey: apiKey, useFallbacks: useFallbacks),
+                                                  maxTokens: 0, stream: false, useFallbacks: option.fallbacks,
+                                                  lowEffort: option.lowEffort)
+            guard let request = try? makeRequest(body: body, apiKey: apiKey, useFallbacks: option.fallbacks),
                   let (data, response) = try? await session.data(for: request) else { return }
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             let text = String(data: data, encoding: .utf8) ?? ""
-            if status == 400, text.contains("fallback"), useFallbacks { continue }
+            if shouldRetry(ClientError.http(status, text)) { continue }
             return
         }
     }

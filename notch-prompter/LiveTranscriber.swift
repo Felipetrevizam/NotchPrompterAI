@@ -15,6 +15,8 @@ final class LiveTranscriber {
     /// Texto final de um trecho (quando a tarefa reinicia ou `finishUtterance` é chamado).
     var onFinal: ((String) -> Void)?
     var onError: ((String) -> Void)?
+    /// A transcrição parou e não vai se recuperar sozinha (Ditado desligado, falhas repetidas).
+    var onStopped: ((TranscriberIssue) -> Void)?
 
     private(set) var isRunning = false
     private(set) var isOnDevice = false
@@ -28,6 +30,11 @@ final class LiveTranscriber {
     private var restartTimer: Timer?
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var preferOnDevice = true
+    private var taskStartedAt = Date()
+    private var taskGotResult = false
+    private var consecutiveFailures = 0
+    private let maxFailures = 5
 
     /// Pede autorização de reconhecimento de fala. Chama `completion` na main thread.
     static func requestAuthorization(_ completion: @escaping (Bool) -> Void) {
@@ -48,6 +55,8 @@ final class LiveTranscriber {
             return false
         }
         self.recognizer = recognizer
+        preferOnDevice = true
+        consecutiveFailures = 0
         isRunning = true
         startTask()
         restartTimer = Timer.scheduledTimer(withTimeInterval: restartInterval, repeats: true) { [weak self] _ in
@@ -103,35 +112,63 @@ final class LiveTranscriber {
         request.shouldReportPartialResults = true
         request.taskHint = .dictation
         if #available(macOS 13, *) { request.addsPunctuation = true }
-        isOnDevice = recognizer.supportsOnDeviceRecognition
-        if isOnDevice { request.requiresOnDeviceRecognition = true }
+        isOnDevice = preferOnDevice && recognizer.supportsOnDeviceRecognition
+        request.requiresOnDeviceRecognition = isOnDevice
 
         lock.lock()
         self.request = request
         lock.unlock()
         lastPartial = ""
+        taskStartedAt = Date()
+        taskGotResult = false
 
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             DispatchQueue.main.async {
                 guard let self, self.generation == myGeneration else { return }
-                if let result {
-                    let text = result.bestTranscription.formattedString
-                    if text != self.lastPartial {
-                        self.lastPartial = text
-                        self.lastPartialChange = Date()
-                        self.onPartial?(text)
-                    }
-                    if result.isFinal {
-                        self.restartTask(emitFinal: true)
-                        return
-                    }
+                if let error {
+                    self.handle(error: error as NSError)
+                    return
                 }
-                if error != nil {
-                    // Erros comuns: silêncio longo, tarefa cancelada, serviço ocupado. Reinicia.
-                    self.restartTask(emitFinal: true, delay: 0.5)
+                guard let result else { return }
+                let text = result.bestTranscription.formattedString
+                if !text.isEmpty {
+                    self.taskGotResult = true
+                    self.consecutiveFailures = 0
+                }
+                if text != self.lastPartial {
+                    self.lastPartial = text
+                    self.lastPartialChange = Date()
+                    self.onPartial?(text)
+                }
+                if result.isFinal {
+                    self.restartTask(emitFinal: true, delay: self.taskGotResult ? 0 : 0.5)
                 }
             }
         }
+    }
+
+    /// Trata o erro de uma tarefa: erros conhecidos param a escuta com uma explicação;
+    /// os outros reiniciam com espera crescente, sem entrar em loop.
+    private func handle(error: NSError) {
+        NSLog("[LiveTranscriber] erro %@ %d: %@", error.domain, error.code, error.localizedDescription)
+        if let issue = TranscriberIssue(error: error) {
+            stop()
+            onStopped?(issue)
+            return
+        }
+        let quickFailure = !taskGotResult && Date().timeIntervalSince(taskStartedAt) < 3
+        if quickFailure {
+            consecutiveFailures += 1
+            // Se o modelo do próprio Mac falhar, tenta o servidor da Apple.
+            if isOnDevice, consecutiveFailures == 2 { preferOnDevice = false }
+            if consecutiveFailures >= maxFailures {
+                stop()
+                onStopped?(.repeatedFailure("\(error.localizedDescription) (\(error.domain) \(error.code))"))
+                return
+            }
+        }
+        let delay = quickFailure ? min(0.5 * pow(2, Double(consecutiveFailures - 1)), 5) : 0.3
+        restartTask(emitFinal: true, delay: delay)
     }
 
     private func restartTask(emitFinal: Bool, delay: TimeInterval = 0) {
@@ -195,6 +232,60 @@ final class MicrophoneSource {
                 DispatchQueue.main.async { completion(granted) }
             }
         default: completion(false)
+        }
+    }
+}
+
+/// Problemas da transcrição que exigem ação da pessoa.
+enum TranscriberIssue: Equatable {
+    case dictationDisabled
+    case speechDenied
+    case micDenied
+    case noMicrophone
+    case localeUnavailable(String)
+    case repeatedFailure(String)
+
+    init?(error: NSError) {
+        let text = (error.localizedDescription + " " + (error.userInfo.description)).lowercased()
+        if (error.domain == "kLSRErrorDomain" && error.code == 201)
+            || (error.domain == "kAFAssistantErrorDomain" && error.code == 1700)
+            || text.contains("dictation are disabled") || text.contains("siri and dictation") {
+            self = .dictationDisabled
+        } else if error.domain == "kAFAssistantErrorDomain" && error.code == 1101 && text.contains("denied") {
+            self = .speechDenied
+        } else {
+            return nil
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .dictationDisabled:
+            return "O Ditado do macOS está desligado, e o reconhecimento de fala da Apple depende dele. Ligue em Ajustes do Sistema → Teclado → Ditado e tente de novo."
+        case .speechDenied:
+            return "Sem permissão de Reconhecimento de fala. Libere o NotchPrompter em Ajustes do Sistema → Privacidade e Segurança → Reconhecimento de Fala."
+        case .micDenied:
+            return "Sem acesso ao microfone. Libere o NotchPrompter em Ajustes do Sistema → Privacidade e Segurança → Microfone."
+        case .noMicrophone:
+            return "Nenhum microfone disponível."
+        case .localeUnavailable(let id):
+            return "O reconhecimento de fala não está disponível para \(id)."
+        case .repeatedFailure(let detail):
+            return "O reconhecimento de fala falhou várias vezes seguidas: \(detail)"
+        }
+    }
+
+    /// Painel dos Ajustes do Sistema que resolve o problema.
+    var settingsURL: URL? {
+        switch self {
+        case .dictationDisabled:
+            return URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")
+        case .speechDenied:
+            return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")
+        case .micDenied:
+            return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+        default:
+            return nil
         }
     }
 }

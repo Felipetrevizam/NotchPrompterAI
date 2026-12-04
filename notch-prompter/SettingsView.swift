@@ -537,11 +537,7 @@ struct VoiceTabView: View {
                         .controlSize(.small)
                 }
 
-                if !viewModel.followStatus.isEmpty {
-                    Text(viewModel.followStatus)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
+                FollowStatusView(viewModel: viewModel)
 
                 Divider()
 

@@ -109,5 +109,8 @@ PLIST
 echo "==> Assinando (ad hoc)"
 # Pastas sincronizadas (iCloud Desktop/Documentos) adicionam atributos estendidos que o codesign recusa.
 find "$APP" -exec xattr -c {} + 2>/dev/null || true
-codesign --force --deep --sign - --identifier "$BUNDLE_ID" "$APP"
+# Requisito designado fixo pelo bundle id: assim o macOS reconhece o app recompilado como o mesmo
+# e não pede de novo as permissões (Microfone, Reconhecimento de fala, Gravação de Tela).
+codesign --force --deep --sign - --identifier "$BUNDLE_ID" \
+    --requirements "=designated => identifier \"$BUNDLE_ID\"" "$APP"
 codesign --verify "$APP" && echo "==> Pronto: $APP"

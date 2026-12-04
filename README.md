@@ -61,13 +61,17 @@ Com um toolchain completo, `swift test` roda os mesmos casos.
 - **Reconhecimento de fala**: para transcrever a sua fala e a da reunião.
 - **Gravação de Tela e Áudio do Sistema**: para *Ouvir a reunião* (só o áudio é usado). Depois de permitir em Ajustes do Sistema → Privacidade e Segurança, feche e abra o app de novo.
 
-Como a assinatura é ad hoc, o macOS pode pedir as permissões de novo depois de recompilar.
+**O Ditado do macOS precisa estar ligado** (Ajustes do Sistema → Teclado → Ditado). O reconhecimento de fala da Apple usado por *Seguir minha fala* e *Ouvir a reunião* depende dele; com o Ditado desligado, o app mostra o aviso com um botão para abrir os Ajustes. Não precisa da chave da API.
+
+A aba *Voice* mostra o estado das permissões, as últimas palavras ouvidas e em que palavra do roteiro você está. O campo **Testar sem microfone** move o prompter até o trecho digitado, para conferir o alinhamento sem falar.
+
+O app é assinado com um requisito fixo pelo bundle id, então o macOS reconhece as recompilações como o mesmo app e não pede as permissões de novo.
 
 ### Chave da API do Claude
 
 Cole a chave na aba *Reunião* e clique em **Salvar no Keychain**; ela fica só no Keychain deste Mac. Outra opção é a variável de ambiente `ANTHROPIC_API_KEY`, rodando o binário direto (o `open` não repassa variáveis de ambiente): `ANTHROPIC_API_KEY=... ~/Applications/NotchPrompter.app/Contents/MacOS/NotchPrompter`. Nunca coloque a chave em arquivos do repositório; `.env` e afins estão no `.gitignore`.
 
-O modelo padrão é `claude-opus-5-5`, com esforço baixo (`effort: low`) para responder rápido; dá para trocar na aba *Reunião*. A base de conhecimento vai com cache de prompt e é aquecida quando a pasta é carregada. Cada pergunta é uma requisição independente com as últimas perguntas e respostas e o último minuto de transcrição.
+O modelo padrão é o Claude Opus 5.5, com esforço baixo (`effort: low`) para responder rápido. Na aba *Reunião* há um seletor com Claude Opus 5.5, Sonnet 5.5, Haiku 5.5 e Fable 5.2. A base de conhecimento vai com cache de prompt e é aquecida quando a pasta é carregada. Cada pergunta é uma requisição independente com as últimas perguntas e respostas e o último minuto de transcrição.
 
 ### Atribuição e licença
 
