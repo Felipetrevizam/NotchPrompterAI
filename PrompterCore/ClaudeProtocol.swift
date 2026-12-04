@@ -21,6 +21,32 @@ public enum ClaudeProtocol {
     - A transcrição pode ter erros de reconhecimento de fala; interprete com bom senso.
     """
 
+    /// Modelos oferecidos no seletor da aba Reunião.
+    public struct Model: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let name: String
+        /// Aceita `fallbacks: "default"` (beta server-side-fallback) para recusas.
+        public let supportsServerFallbacks: Bool
+
+        public init(id: String, name: String, supportsServerFallbacks: Bool) {
+            self.id = id
+            self.name = name
+            self.supportsServerFallbacks = supportsServerFallbacks
+        }
+    }
+
+    public static let models: [Model] = [
+        Model(id: "claude-opus-5-5", name: "Claude Opus 5.5", supportsServerFallbacks: true),
+        Model(id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", supportsServerFallbacks: true),
+        Model(id: "claude-haiku-5-5", name: "Claude Haiku 5.5", supportsServerFallbacks: false),
+        Model(id: "claude-fable-5-2", name: "Claude Fable 5.2", supportsServerFallbacks: true)
+    ]
+
+    /// Modelo válido do seletor: um valor salvo que não está na lista volta ao padrão.
+    public static func model(withID id: String?) -> Model {
+        models.first { $0.id == id } ?? models[0]
+    }
+
     public struct Exchange: Codable, Equatable, Sendable {
         public let question: String
         public let answer: String
@@ -61,14 +87,14 @@ public enum ClaudeProtocol {
     /// Corpo JSON da requisição. `stream == false` e `maxTokens == 0` servem para aquecer o cache.
     public static func requestBody(model: String, knowledgeBase: String, userText: String,
                                    maxTokens: Int = 2048, stream: Bool = true,
-                                   useFallbacks: Bool = true) -> [String: Any] {
+                                   useFallbacks: Bool = true, lowEffort: Bool = true) -> [String: Any] {
         var body: [String: Any] = [
             "model": model,
             "max_tokens": maxTokens,
-            "output_config": ["effort": "low"],
             "system": systemBlocks(knowledgeBase: knowledgeBase),
             "messages": [["role": "user", "content": userText]]
         ]
+        if lowEffort { body["output_config"] = ["effort": "low"] }
         if stream { body["stream"] = true }
         if useFallbacks { body["fallbacks"] = "default" }
         return body

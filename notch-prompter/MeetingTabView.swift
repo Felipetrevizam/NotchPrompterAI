@@ -1,4 +1,5 @@
 import SwiftUI
+import PrompterCore
 
 // MARK: - Aba Reunião
 struct MeetingTabView: View {
@@ -161,9 +162,14 @@ struct MeetingTabView: View {
                     Text("Modelo")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                    TextField("claude-opus-5-5", text: $meeting.model)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 200)
+                    Picker("", selection: $meeting.model) {
+                        ForEach(ClaudeProtocol.models) { model in
+                            Text(model.name).tag(model.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 200)
+                    .onChange(of: meeting.model) { _, _ in meeting.warmCache() }
                 }
             }
             .padding(16)

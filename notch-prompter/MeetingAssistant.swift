@@ -65,7 +65,8 @@ final class MeetingAssistant: ObservableObject {
 
     init() {
         let defaults = UserDefaults.standard
-        model = defaults.string(forKey: Keys.model) ?? ClaudeProtocol.defaultModel
+        // Valor salvo fora da lista do seletor (ex.: digitado à mão) volta ao padrão.
+        model = ClaudeProtocol.model(withID: defaults.string(forKey: Keys.model)).id
         locale = defaults.string(forKey: Keys.locale) ?? "pt-BR"
         autoAnswer = defaults.object(forKey: Keys.autoAnswer) as? Bool ?? true
         showAnswerInPrompter = defaults.object(forKey: Keys.showInPrompter) as? Bool ?? true
@@ -78,6 +79,11 @@ final class MeetingAssistant: ObservableObject {
         transcriber.onPartial = { [weak self] text in self?.livePartial = text }
         transcriber.onFinal = { [weak self] text in self?.closeSentence(text) }
         transcriber.onError = { [weak self] message in self?.status = message }
+        transcriber.onStopped = { [weak self] issue in
+            guard let self else { return }
+            self.stopListening()
+            self.status = issue.message
+        }
         capture.onStop = { [weak self] message in
             guard let self, self.isListening else { return }
             self.stopListening()

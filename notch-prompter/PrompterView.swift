@@ -385,7 +385,7 @@ struct PrompterContentView: View {
         }
 
         // Seguir a fala: palavras já lidas ficam esmaecidas.
-        let readCount = viewModel.followSpeech ? viewModel.readCharacterCount : 0
+        let readCount = viewModel.readCharacterCount
         if readCount > 0 {
             let end = min(readCount + 1, attributedString.characters.count) // +1 pelo "\n" inicial
             let endIndex = attributedString.characters.index(attributedString.startIndex, offsetBy: end)

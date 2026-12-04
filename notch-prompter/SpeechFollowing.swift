@@ -10,6 +10,10 @@ extension PrompterViewModel {
     func setUpSpeechFollowing() {
         rebuildAligner()
 
+        $speechLocale.removeDuplicates().dropFirst()
+            .sink { [weak self] _ in self?.followIssue = nil }
+            .store(in: &cancellablesForFollowing)
+
         $text
             .removeDuplicates()
             .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
@@ -32,6 +36,36 @@ extension PrompterViewModel {
             self.meeting.addTranscriptLine(text, speaker: .me)
         }
         micTranscriber.onError = { [weak self] message in self?.followStatus = message }
+        micTranscriber.onStopped = { [weak self] issue in
+            guard let self else { return }
+            self.followIssue = issue
+            self.followSpeech = false
+        }
+
+        // Diagnóstico: `--follow` liga "Seguir minha fala" na abertura.
+        if ProcessInfo.processInfo.arguments.contains("--follow") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.followSpeech = true }
+        }
+
+        // Teste sem microfone: `--simulate-speech "frase lida"` alimenta o alinhador como se fosse fala.
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "--simulate-speech"), i + 1 < args.count {
+            let phrase = args[i + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self else { return }
+                self.simulateSpeech(phrase)
+                NSLog("[simulate-speech] posição=%d/%d caracteres=%d offset=%.1f altura=%.1f",
+                      self.aligner.position, self.aligner.wordCount, self.readCharacterCount,
+                      Double(self.offset), Double(self.contentHeight))
+            }
+        }
+    }
+
+    /// Simula uma fala (para testar o alinhamento sem microfone).
+    /// A frase vai duas vezes, como as parciais repetidas da fala real, para confirmar saltos longos.
+    func simulateSpeech(_ phrase: String) {
+        handleSpokenPartial(phrase)
+        handleSpokenPartial(phrase)
     }
 
     /// Texto efetivamente usado pelo alinhador e pelo prompter.
@@ -43,36 +77,41 @@ extension PrompterViewModel {
         aligner = SpeechAligner(script: scriptBaseText)
         carryWords = []
         readCharacterCount = 0
+        wordsSinceAdvance = 0
     }
 
     func resetSpeechPosition() {
         aligner.reset()
         carryWords = []
         readCharacterCount = 0
+        wordsSinceAdvance = 0
     }
 
     private func startFollowing() {
         // Seguir a fala substitui a rolagem por tempo e a ativação por voz.
         pause()
         voiceActivation = false
+        followIssue = nil
+        lastHeard = ""
+        wordsSinceAdvance = 0
         followStatus = "Pedindo permissões…"
 
         MicrophoneSource.requestAccess { [weak self] micGranted in
             guard let self, self.followSpeech else { return }
             guard micGranted else {
+                self.followIssue = .micDenied
                 self.followSpeech = false
-                self.showMicrophoneAlert = true
-                self.followStatus = "Sem acesso ao microfone."
                 return
             }
             LiveTranscriber.requestAuthorization { speechGranted in
                 guard self.followSpeech else { return }
                 guard speechGranted else {
+                    self.followIssue = .speechDenied
                     self.followSpeech = false
-                    self.followStatus = "Sem permissão de Reconhecimento de fala (Ajustes do Sistema → Privacidade)."
                     return
                 }
                 guard self.micTranscriber.start(localeIdentifier: self.speechLocale) else {
+                    self.followIssue = .localeUnavailable(self.speechLocale)
                     self.followSpeech = false
                     return
                 }
@@ -83,8 +122,9 @@ extension PrompterViewModel {
                         : "Ouvindo (\(self.speechLocale), via servidor da Apple)"
                 } catch {
                     self.micTranscriber.stop()
+                    self.followIssue = .noMicrophone
                     self.followSpeech = false
-                    self.followStatus = "Erro ao abrir o microfone: \(error.localizedDescription)"
+                    NSLog("[follow] erro ao abrir o microfone: %@", error.localizedDescription)
                 }
             }
         }
@@ -104,8 +144,14 @@ extension PrompterViewModel {
     }
 
     private func handleSpokenPartial(_ partial: String) {
-        let spoken = carryWords + TextNormalizer.words(partial)
-        guard aligner.ingest(spokenWords: spoken) else { return }
+        let newWords = TextNormalizer.words(partial)
+        lastHeard = partial.split(separator: " ").suffix(8).joined(separator: " ")
+        let spoken = carryWords + newWords
+        guard aligner.ingest(spokenWords: spoken) else {
+            wordsSinceAdvance += 1
+            return
+        }
+        wordsSinceAdvance = 0
         readCharacterCount = aligner.characterOffset(forPosition: aligner.position)
         scrollToReadPosition()
     }
