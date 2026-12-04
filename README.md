@@ -23,6 +23,56 @@ Perfect for quick videos or keeping important text visible while you work.
 - [Multi-language support](https://simplelocalize.io/suggestions/?id=f1f11f9305dc44a2872b6a154dea6edc)
 - Custom position
 
+## Teleprompter para reuniões
+
+Este fork acrescenta ao NotchPrompter funções para usar o prompter em reuniões e apresentações ao vivo.
+Tudo roda no Mac com frameworks da Apple; a única chamada externa é à API do Claude, para as respostas.
+
+### O que foi adicionado
+
+- **Importar apresentação** (aba *Script*): PPTX (usa as notas do orador de cada slide; sem notas, o texto do slide), PDF (texto por página) e TXT/MD. O roteiro ganha um cabeçalho `[Slide N]` por slide.
+- **Seguir minha fala** (aba *Voice* ou menu da barra): o microfone é transcrito pelo reconhecimento de fala da Apple (no próprio Mac quando o idioma permite) e o prompter acompanha o trecho que você está lendo. As palavras já lidas ficam esmaecidas; se você improvisar, o prompter espera; para pular um trecho grande, continue lendo de onde quer ir e ele confirma o salto depois de duas detecções.
+- **Ouvir a reunião** (aba *Reunião*): captura o áudio do sistema (os outros participantes) com ScreenCaptureKit, sem o áudio do próprio app, e transcreve. Depois de ~1,2 s de silêncio a frase é fechada; se parecer uma pergunta (termina com "?" ou tem "como", "qual", "quanto", "por que", "vocês podem", "what", "how"...), o Claude responde sozinho (dá para desligar). Também há o botão **Responder a última fala** e um campo para digitar a pergunta.
+- **Respostas do Claude** com base numa pasta de documentos sua (.txt, .md, .csv, .pdf, .docx, .pptx): de 2 a 4 tópicos curtos, com a fonte entre colchetes, ou "Fora da base" quando a pasta não tem a resposta. A resposta aparece numa faixa embaixo do prompter (oculta em gravações e compartilhamentos de tela, como o resto do prompter) e na lista da aba *Reunião*.
+
+### Como compilar
+
+Precisa do macOS 14 ou mais novo e do Xcode ou das Command Line Tools (`xcode-select --install`).
+
+```bash
+./scripts/build-app.sh
+```
+
+O script tenta `swift build`; se o SwiftPM não funcionar na máquina, compila direto com `swiftc` (baixando o pacote [HotKey](https://github.com/soffes/HotKey) para `.build/deps`). O app é montado e assinado (assinatura ad hoc) em `~/Applications/NotchPrompter.app`, fora de pastas sincronizadas com o iCloud, que atrapalham a assinatura. Para outro lugar: `APP_DIR=/caminho ./scripts/build-app.sh`.
+
+Abrir: `open ~/Applications/NotchPrompter.app` (o ícone aparece na barra de menus).
+
+Testes do núcleo (alinhador da fala, detector de perguntas, leitura de PPTX/DOCX, protocolo da API):
+
+```bash
+./scripts/run-core-tests.sh
+```
+
+Com um toolchain completo, `swift test` roda os mesmos casos.
+
+### Permissões que o macOS vai pedir
+
+- **Microfone**: para *Seguir minha fala* e a ativação por voz.
+- **Reconhecimento de fala**: para transcrever a sua fala e a da reunião.
+- **Gravação de Tela e Áudio do Sistema**: para *Ouvir a reunião* (só o áudio é usado). Depois de permitir em Ajustes do Sistema → Privacidade e Segurança, feche e abra o app de novo.
+
+Como a assinatura é ad hoc, o macOS pode pedir as permissões de novo depois de recompilar.
+
+### Chave da API do Claude
+
+Cole a chave na aba *Reunião* e clique em **Salvar no Keychain**; ela fica só no Keychain deste Mac. Outra opção é a variável de ambiente `ANTHROPIC_API_KEY`, rodando o binário direto (o `open` não repassa variáveis de ambiente): `ANTHROPIC_API_KEY=... ~/Applications/NotchPrompter.app/Contents/MacOS/NotchPrompter`. Nunca coloque a chave em arquivos do repositório; `.env` e afins estão no `.gitignore`.
+
+O modelo padrão é `claude-opus-5-5`, com esforço baixo (`effort: low`) para responder rápido; dá para trocar na aba *Reunião*. A base de conhecimento vai com cache de prompt e é aquecida quando a pasta é carregada. Cada pergunta é uma requisição independente com as últimas perguntas e respostas e o último minuto de transcrição.
+
+### Atribuição e licença
+
+Baseado no [NotchPrompter](https://github.com/jpomykala/NotchPrompter), de Jakub Pomykała. A licença original (arquivo `LICENSE`) continua valendo para este fork: uso pessoal e **não comercial**, sem venda nem redistribuição sob outra licença, mantendo o aviso de copyright.
+
 ## Screenshot
 
 <img width="1465" height="780" alt="screen-frame-no-text" src="https://github.com/user-attachments/assets/8fcca82b-2628-4fcf-8b64-28e19474703b" />
