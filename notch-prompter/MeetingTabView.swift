@@ -113,9 +113,76 @@ struct MeetingTabView: View {
 
                 Divider()
 
+                // Claude
+                Text("Respostas do Claude")
+                    .font(.system(size: 13, weight: .medium))
+                Picker("", selection: $meeting.provider) {
+                    ForEach(MeetingAssistant.Provider.allCases) { Text($0.name).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .onChange(of: meeting.provider) { _, _ in meeting.warmCache() }
+
+                if meeting.provider == .claudeCode {
+                    Text("Usa o Claude Code já instalado e logado neste Mac, com a sua assinatura. Não precisa de chave nem gasta créditos de API. Se aparecer erro de login, rode `claude` no Terminal e entre na sua conta.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Text("Modelo")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                        Picker("", selection: $meeting.codeModel) {
+                            ForEach(ClaudeCodeClient.models, id: \.id) { Text($0.name).tag($0.id) }
+                        }
+                        .labelsHidden()
+                        .frame(width: 200)
+                        .onChange(of: meeting.codeModel) { _, _ in meeting.warmCache() }
+                    }
+                } else {
+                    Text("Usa a API da Anthropic com a sua chave; cada resposta gasta créditos da conta da API.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    HStack {
+                        SecureField(meeting.apiKeySource.isEmpty ? "Chave da API (sk-ant-…)" : "Chave configurada (\(meeting.apiKeySource))",
+                                    text: $apiKeyInput)
+                            .textFieldStyle(.roundedBorder)
+                        Button("Salvar no Keychain") {
+                            meeting.saveAPIKey(apiKeyInput)
+                            apiKeyInput = ""
+                        }
+                        .disabled(apiKeyInput.trimmingCharacters(in: .whitespaces).isEmpty)
+                        if meeting.apiKeySource == "Keychain" {
+                            Button("Remover") { meeting.saveAPIKey("") }
+                        }
+                    }
+                    Text("A chave fica só no Keychain deste Mac (ou na variável de ambiente ANTHROPIC_API_KEY).")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                    HStack {
+                        Text("Modelo")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                        Picker("", selection: $meeting.model) {
+                            ForEach(ClaudeProtocol.models) { model in
+                                Text(model.name).tag(model.id)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 200)
+                        .onChange(of: meeting.model) { _, _ in meeting.warmCache() }
+                    }
+                }
+
+                Divider()
+
                 // Base de conhecimento
                 Text("Base de conhecimento")
                     .font(.system(size: 13, weight: .medium))
+                Text("Escolha uma pasta com seus documentos (PDF, DOCX, PPTX, MD, TXT, CSV; subpastas também). O app lê o texto deles e manda junto com cada pergunta, para o Claude responder com base neles e citar o arquivo. Nada é enviado para treinamento.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Button("Escolher pasta…") { meeting.chooseKnowledgeFolder() }
                     Button("Recarregar") { meeting.reloadKnowledge() }
@@ -131,46 +198,7 @@ struct MeetingTabView: View {
                         .truncationMode(.middle)
                 }
                 Text(meeting.knowledgeSummary)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                Text("Lê .txt .md .csv .pdf .docx .pptx (inclusive em subpastas). As respostas citam o arquivo de origem.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
-
-                Divider()
-
-                // Claude
-                Text("Claude")
-                    .font(.system(size: 13, weight: .medium))
-                HStack {
-                    SecureField(meeting.apiKeySource.isEmpty ? "Chave da API (sk-ant-…)" : "Chave configurada (\(meeting.apiKeySource))",
-                                text: $apiKeyInput)
-                        .textFieldStyle(.roundedBorder)
-                    Button("Salvar no Keychain") {
-                        meeting.saveAPIKey(apiKeyInput)
-                        apiKeyInput = ""
-                    }
-                    .disabled(apiKeyInput.trimmingCharacters(in: .whitespaces).isEmpty)
-                    if meeting.apiKeySource == "Keychain" {
-                        Button("Remover") { meeting.saveAPIKey("") }
-                    }
-                }
-                Text("A chave fica só no Keychain deste Mac (ou na variável de ambiente ANTHROPIC_API_KEY).")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
-                HStack {
-                    Text("Modelo")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    Picker("", selection: $meeting.model) {
-                        ForEach(ClaudeProtocol.models) { model in
-                            Text(model.name).tag(model.id)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 200)
-                    .onChange(of: meeting.model) { _, _ in meeting.warmCache() }
-                }
+                    .font(.system(size: 12, weight: .medium))
             }
             .padding(16)
         }
