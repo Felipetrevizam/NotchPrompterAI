@@ -68,6 +68,13 @@ public enum ClaudeProtocol {
         return blocks
     }
 
+    /// Instruções + base em texto único (system prompt do Claude Code).
+    public static func systemPromptText(knowledgeBase: String) -> String {
+        systemBlocks(knowledgeBase: knowledgeBase)
+            .compactMap { $0["text"] as? String }
+            .joined(separator: "\n\n")
+    }
+
     /// Texto da mensagem do usuário: contexto recente + a pergunta.
     /// Cada pergunta é uma requisição independente (não reenvia turnos do assistente).
     public static func userMessage(question: String, recentTranscript: String, previous: [Exchange]) -> String {

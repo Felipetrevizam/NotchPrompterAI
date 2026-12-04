@@ -33,7 +33,7 @@ Tudo roda no Mac com frameworks da Apple; a única chamada externa é à API do 
 - **Importar apresentação** (aba *Script*): PPTX (usa as notas do orador de cada slide; sem notas, o texto do slide), PDF (texto por página) e TXT/MD. O roteiro ganha um cabeçalho `[Slide N]` por slide.
 - **Seguir minha fala** (aba *Voice* ou menu da barra): o microfone é transcrito pelo reconhecimento de fala da Apple (no próprio Mac quando o idioma permite) e o prompter acompanha o trecho que você está lendo. As palavras já lidas ficam esmaecidas; se você improvisar, o prompter espera; para pular um trecho grande, continue lendo de onde quer ir e ele confirma o salto depois de duas detecções.
 - **Ouvir a reunião** (aba *Reunião*): captura o áudio do sistema (os outros participantes) com ScreenCaptureKit, sem o áudio do próprio app, e transcreve. Depois de ~1,2 s de silêncio a frase é fechada; se parecer uma pergunta (termina com "?" ou tem "como", "qual", "quanto", "por que", "vocês podem", "what", "how"...), o Claude responde sozinho (dá para desligar). Também há o botão **Responder a última fala** e um campo para digitar a pergunta.
-- **Respostas do Claude** com base numa pasta de documentos sua (.txt, .md, .csv, .pdf, .docx, .pptx): de 2 a 4 tópicos curtos, com a fonte entre colchetes, ou "Fora da base" quando a pasta não tem a resposta. A resposta aparece numa faixa embaixo do prompter (oculta em gravações e compartilhamentos de tela, como o resto do prompter) e na lista da aba *Reunião*.
+- **Respostas do Claude**, pela sua assinatura do Claude Code ou pela API, com base numa pasta de documentos sua (.txt, .md, .csv, .pdf, .docx, .pptx): de 2 a 4 tópicos curtos, com a fonte entre colchetes, ou "Fora da base" quando a pasta não tem a resposta. A resposta aparece numa faixa embaixo do prompter (oculta em gravações e compartilhamentos de tela, como o resto do prompter) e na lista da aba *Reunião*.
 
 ### Como compilar
 
@@ -67,11 +67,20 @@ A aba *Voice* mostra o estado das permissões, as últimas palavras ouvidas e em
 
 O app é assinado com um requisito fixo pelo bundle id, então o macOS reconhece as recompilações como o mesmo app e não pede as permissões de novo.
 
-### Chave da API do Claude
+### De onde vêm as respostas
 
-Cole a chave na aba *Reunião* e clique em **Salvar no Keychain**; ela fica só no Keychain deste Mac. Outra opção é a variável de ambiente `ANTHROPIC_API_KEY`, rodando o binário direto (o `open` não repassa variáveis de ambiente): `ANTHROPIC_API_KEY=... ~/Applications/NotchPrompter.app/Contents/MacOS/NotchPrompter`. Nunca coloque a chave em arquivos do repositório; `.env` e afins estão no `.gitignore`.
+Na aba *Reunião* há dois provedores:
 
-O modelo padrão é o Claude Opus 5.5, com esforço baixo (`effort: low`) para responder rápido. Na aba *Reunião* há um seletor com Claude Opus 5.5, Sonnet 5.5, Haiku 5.5 e Fable 5.2. A base de conhecimento vai com cache de prompt e é aquecida quando a pasta é carregada. Cada pergunta é uma requisição independente com as últimas perguntas e respostas e o último minuto de transcrição.
+- **Claude Code (assinatura)**, o padrão: usa o `claude` (Claude Code) já instalado e logado neste Mac, com a sua assinatura. Não precisa de chave nem gasta créditos de API. O app procura o `claude` pelo shell de login e em `~/.local/bin`, `/opt/homebrew/bin` e `/usr/local/bin`; se não achar ou se não estiver logado, mostra o erro (rode `claude` no Terminal e entre na sua conta). Ele roda sem ferramentas (só responde texto, não lê nem edita arquivos), numa pasta vazia em `~/Library/Caches/NotchPrompter`, e sem `ANTHROPIC_API_KEY` no ambiente. Um processo fica aberto entre as perguntas: medido aqui, a primeira palavra chega em ~0,7 s com o Sonnet (cerca de 1,2 s quando o processo precisa abrir). Modelos: Sonnet (padrão), Haiku ou Opus.
+- **API da Anthropic (chave)**: chamada direta à API de Mensagens, gastando créditos da conta da API. Cole a chave e clique em **Salvar no Keychain**; ela fica só no Keychain deste Mac. Também vale a variável `ANTHROPIC_API_KEY`, rodando o binário direto (o `open` não repassa variáveis): `ANTHROPIC_API_KEY=... ~/Applications/NotchPrompter.app/Contents/MacOS/NotchPrompter`. Modelos: Claude Opus 5.5 (padrão), Sonnet 5.5, Haiku 5.5 e Fable 5.2, com esforço baixo para responder rápido e a base em cache de prompt.
+
+Nunca coloque chaves em arquivos do repositório; `.env` e afins estão no `.gitignore`.
+
+### Base de conhecimento
+
+Escolha na aba *Reunião* uma pasta com seus documentos (PDF, DOCX, PPTX, MD, TXT, CSV, inclusive em subpastas). O app lê o texto deles e manda junto com cada pergunta, para o Claude responder com base neles e citar o arquivo; se a resposta não estiver lá, ele diz "Fora da base". A aba mostra quantos arquivos e quantas palavras foram carregados, e o botão **Recarregar** lê a pasta de novo depois de você mudar os arquivos. Cada pergunta leva também as últimas perguntas e respostas e o último minuto de transcrição.
+
+Diagnóstico sem interface: `~/Applications/NotchPrompter.app/Contents/MacOS/NotchPrompter --knowledge <pasta> --ask "pergunta"` responde e grava o tempo e o texto em `~/Library/Caches/NotchPrompter/diagnostic.log`.
 
 ### Atribuição e licença
 

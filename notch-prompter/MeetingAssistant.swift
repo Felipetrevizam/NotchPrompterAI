@@ -9,6 +9,19 @@ final class MeetingAssistant: ObservableObject {
 
     enum Speaker: String { case them = "Eles", me = "Eu" }
 
+    /// De onde vêm as respostas.
+    enum Provider: String, CaseIterable, Identifiable {
+        case claudeCode
+        case api
+        var id: String { rawValue }
+        var name: String {
+            switch self {
+            case .claudeCode: return "Claude Code (assinatura)"
+            case .api: return "API da Anthropic (chave)"
+            }
+        }
+    }
+
     struct TranscriptLine: Identifiable {
         let id = UUID()
         let date: Date
@@ -36,7 +49,13 @@ final class MeetingAssistant: ObservableObject {
     @Published var currentAnswer: Answer?
     @Published var showAnswerInPrompter = true
     @Published var autoAnswer = true
+    @Published var provider: Provider = .claudeCode
+    /// Modelo no modo API.
     @Published var model: String = ClaudeProtocol.defaultModel
+    /// Modelo (alias do CLI) no modo Claude Code.
+    @Published var codeModel: String = ClaudeCodeClient.defaultModel
+    @Published private(set) var knowledgeFileCount = 0
+    @Published private(set) var knowledgeWordCount = 0
     @Published var locale: String = "pt-BR"
     @Published private(set) var knowledgeFolder: URL?
     @Published private(set) var knowledgeSummary = "Nenhuma pasta carregada."
@@ -49,6 +68,7 @@ final class MeetingAssistant: ObservableObject {
     private let transcriber = LiveTranscriber()
     private let capture = SystemAudioCapture()
     private let client = ClaudeClient()
+    private let codeClient = ClaudeCodeClient()
     private var silenceTimer: Timer?
     private var answerTask: Task<Void, Never>?
     private let sentenceSilence: TimeInterval = 1.2
@@ -58,6 +78,8 @@ final class MeetingAssistant: ObservableObject {
     private enum Keys {
         static let folder = "MeetingKnowledgeFolder"
         static let model = "MeetingModel"
+        static let provider = "MeetingProvider"
+        static let codeModel = "MeetingCodeModel"
         static let locale = "MeetingLocale"
         static let autoAnswer = "MeetingAutoAnswer"
         static let showInPrompter = "MeetingShowAnswerInPrompter"
@@ -67,6 +89,11 @@ final class MeetingAssistant: ObservableObject {
         let defaults = UserDefaults.standard
         // Valor salvo fora da lista do seletor (ex.: digitado à mão) volta ao padrão.
         model = ClaudeProtocol.model(withID: defaults.string(forKey: Keys.model)).id
+        provider = Provider(rawValue: defaults.string(forKey: Keys.provider) ?? "") ?? .claudeCode
+        let savedCodeModel = defaults.string(forKey: Keys.codeModel)
+        codeModel = ClaudeCodeClient.models.contains { $0.id == savedCodeModel } ? savedCodeModel! : ClaudeCodeClient.defaultModel
+        $provider.dropFirst().sink { defaults.set($0.rawValue, forKey: Keys.provider) }.store(in: &cancellables)
+        $codeModel.dropFirst().sink { defaults.set($0, forKey: Keys.codeModel) }.store(in: &cancellables)
         locale = defaults.string(forKey: Keys.locale) ?? "pt-BR"
         autoAnswer = defaults.object(forKey: Keys.autoAnswer) as? Bool ?? true
         showAnswerInPrompter = defaults.object(forKey: Keys.showInPrompter) as? Bool ?? true
@@ -90,10 +117,24 @@ final class MeetingAssistant: ObservableObject {
             self.status = "Captura de áudio parou: \(message)"
         }
 
+        // Diagnóstico: `--knowledge <pasta> --ask "pergunta"` responde e registra tempo e texto no log.
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "--ask"), i + 1 < args.count {
+            let question = args[i + 1]
+            if let k = args.firstIndex(of: "--knowledge"), k + 1 < args.count {
+                loadKnowledge(from: URL(fileURLWithPath: args[k + 1], isDirectory: true), warm: true)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                self?.runDiagnosticQuestion(question)
+            }
+            return
+        }
+
         if let path = defaults.string(forKey: Keys.folder) {
             let url = URL(fileURLWithPath: path, isDirectory: true)
             if FileManager.default.fileExists(atPath: url.path) {
-                loadKnowledge(from: url, warm: false)
+                // No modo Claude Code, aquecer só abre o processo local (não gasta nada).
+                loadKnowledge(from: url, warm: provider == .claudeCode)
             }
         }
     }
@@ -197,7 +238,8 @@ final class MeetingAssistant: ObservableObject {
     func ask(_ rawQuestion: String) {
         let question = rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
-        guard let apiKey = APIKeyStore.load() else {
+        let apiKey = APIKeyStore.load()
+        if provider == .api, apiKey == nil {
             status = ClaudeClient.ClientError.missingKey.localizedDescription
             return
         }
@@ -221,6 +263,27 @@ final class MeetingAssistant: ObservableObject {
         let answerID = answer.id
         let model = self.model
         let knowledge = knowledgeBaseText
+
+        if provider == .claudeCode {
+            codeClient.ask(model: codeModel, systemPrompt: ClaudeProtocol.systemPromptText(knowledgeBase: knowledge),
+                           userText: userText) { [weak self] event in
+                switch event {
+                case .text(let chunk):
+                    self?.update(answerID) { $0.text += chunk }
+                case .stop(let reason):
+                    if reason == "refusal" {
+                        self?.update(answerID) { $0.warning = "O Claude recusou responder esta pergunta." }
+                    }
+                }
+            } onDone: { [weak self] error in
+                self?.update(answerID) {
+                    if let error { $0.warning = error.localizedDescription }
+                    $0.isStreaming = false
+                }
+            }
+            return
+        }
+        guard let apiKey else { return }
 
         answerTask = Task { [weak self] in
             guard let self else { return }
@@ -250,6 +313,29 @@ final class MeetingAssistant: ObservableObject {
         }
     }
 
+    private func runDiagnosticQuestion(_ question: String) {
+        let start = Date()
+        var first: TimeInterval?
+        var probe: AnyCancellable?
+        probe = $currentAnswer.sink { answer in
+            guard let answer else { return }
+            if first == nil, !answer.text.isEmpty { first = Date().timeIntervalSince(start) }
+            if !answer.isStreaming {
+                NSLog("[ask] provedor=%@ base=%@ primeira palavra=%.2fs total=%.2fs aviso=%@\n%@",
+                      self.provider.name, self.knowledgeSummary, first ?? -1, Date().timeIntervalSince(start),
+                      answer.warning ?? "-", answer.text)
+                let line = String(format: "[ask] provedor=%@ primeira palavra=%.2fs total=%.2fs aviso=%@\n%@\n",
+                                  self.provider.name, first ?? -1, Date().timeIntervalSince(start),
+                                  answer.warning ?? "-", answer.text)
+                let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent("NotchPrompter/diagnostic.log")
+                try? line.write(to: url, atomically: true, encoding: .utf8)
+                probe?.cancel()
+            }
+        }
+        ask(question)
+    }
+
     private func finishStreamingAnswer() {
         for index in answers.indices where answers[index].isStreaming {
             answers[index].isStreaming = false
@@ -270,6 +356,7 @@ final class MeetingAssistant: ObservableObject {
 
     func clearHistory() {
         answerTask?.cancel()
+        codeClient.cancel()
         answers = []
         transcript = []
         currentAnswer = nil
@@ -317,8 +404,10 @@ final class MeetingAssistant: ObservableObject {
                 guard let self else { return }
                 self.knowledgeBaseText = text
                 self.isLoadingKnowledge = false
-                let approxTokens = text.count / 4
-                var summary = "\(files.count) arquivo(s), ~\(approxTokens.formatted()) tokens"
+                let words = text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+                self.knowledgeFileCount = files.count
+                self.knowledgeWordCount = words
+                var summary = "\(files.count) arquivo(s) carregado(s), \(words.formatted()) palavras"
                 if !failures.isEmpty { summary += " · não li: " + failures.joined(separator: ", ") }
                 if files.isEmpty { summary = "Nenhum arquivo suportado em \(folder.lastPathComponent)." }
                 self.knowledgeSummary = summary
@@ -357,6 +446,11 @@ final class MeetingAssistant: ObservableObject {
 
     /// Aquece o cache da base (max_tokens 0). Erros ignorados.
     func warmCache() {
+        if provider == .claudeCode {
+            codeClient.prewarm(model: codeModel,
+                               systemPrompt: ClaudeProtocol.systemPromptText(knowledgeBase: knowledgeBaseText))
+            return
+        }
         guard let apiKey = APIKeyStore.load(), !knowledgeBaseText.isEmpty else { return }
         let model = self.model
         let knowledge = knowledgeBaseText
