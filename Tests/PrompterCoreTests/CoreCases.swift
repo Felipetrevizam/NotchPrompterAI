@@ -49,7 +49,9 @@ enum CoreCases {
         ("roteiro com cabeçalhos [Slide N]", scriptBuilder),
         ("SSE: text_delta, stop_reason e erro", sseDecoding),
         ("corpo da requisição do Claude", requestBody),
-        ("seletor de modelos", modelPicker)
+        ("seletor de modelos", modelPicker),
+        ("conversas do Claude Code: leitura das linhas", sessionParsing),
+        ("conversas do Claude Code: lista e contexto", sessionList)
     ]
 
     static func normalization() throws {
@@ -265,6 +267,72 @@ enum CoreCases {
                                                   useFallbacks: true, lowEffort: false)
         try check(noEffort["output_config"] == nil, "sem output_config quando lowEffort == false")
         try checkEqual(noEffort["fallbacks"] as? String, "default")
+    }
+
+    static func sessionParsing() throws {
+        func line(_ object: [String: Any]) throws -> Data { try JSONSerialization.data(withJSONObject: object) }
+        let user = try line(["type": "user", "cwd": "/Users/x/Proj", "message": ["role": "user",
+            "content": "<system-reminder>ignorar</system-reminder>Qual o preço do plano anual?"]])
+        let assistant = try line(["type": "assistant", "message": ["role": "assistant", "content": [
+            ["type": "thinking", "thinking": "x"], ["type": "text", "text": "R$ 1.200 por ano."],
+            ["type": "tool_use", "name": "Bash", "input": [:]]]]])
+        let toolResult = try line(["type": "user", "message": ["role": "user", "content": [
+            ["type": "tool_result", "content": "saída"]]]])
+        let sidechain = try line(["type": "assistant", "isSidechain": true, "message": ["content": "subagente"]])
+        let command = try line(["type": "user", "message": ["content": "<command-name>/clear</command-name>"]])
+        let title = try line(["type": "custom-title", "customTitle": "Plano comercial"])
+        let m = try unwrap(ClaudeCodeSessions.message(fromLine: user))
+        try checkEqual(m.role, .user)
+        try checkEqual(m.text, "Qual o preço do plano anual?")
+        try checkEqual(ClaudeCodeSessions.message(fromLine: assistant)?.text, "R$ 1.200 por ano.")
+        try check(ClaudeCodeSessions.message(fromLine: toolResult) == nil, "tool_result fora")
+        try check(ClaudeCodeSessions.message(fromLine: sidechain) == nil, "subagente fora")
+        try check(ClaudeCodeSessions.message(fromLine: command) == nil, "comando fora")
+        try checkEqual(ClaudeCodeSessions.explicitTitle(fromLine: title), "Plano comercial")
+        let jsonl = [user, toolResult, assistant, sidechain].reduce(Data()) { $0 + $1 + Data("\n".utf8) }
+        let text = ClaudeCodeSessions.transcript(fromJSONL: jsonl)
+        try checkEqual(text, "Pessoa: Qual o preço do plano anual?\n\nClaude: R$ 1.200 por ano.")
+        // Corte: mantém o começo e o fim
+        let long = (0..<200).map { i in try! line(["type": i % 2 == 0 ? "user" : "assistant",
+            "message": ["content": "mensagem \(i) " + String(repeating: "x", count: 50)]]) }
+            .reduce(Data()) { $0 + $1 + Data("\n".utf8) }
+        let cut = ClaudeCodeSessions.transcript(fromJSONL: long, maxCharacters: 2000)
+        try check(cut.count <= 2000, "respeita o limite")
+        try check(cut.hasPrefix("Pessoa: mensagem 0 ") && cut.contains("mensagem 199") && cut.contains("omitido"),
+                  "primeiro pedido + parte recente")
+        try checkEqual(ClaudeCodeSessions.shortTitle("# Planejamento estratégico\n\nmais texto"), "Planejamento estratégico")
+        try checkEqual(ClaudeCodeSessions.shortTitle(String(repeating: "a", count: 100), limit: 10).count, 10)
+    }
+
+    static func sessionList() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("np-sessions-\(UUID().uuidString)")
+        let project = root.appendingPathComponent("-Users-x-Proj")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func write(_ id: String, _ objects: [[String: Any]], age: TimeInterval) throws {
+            let data = try objects.map { try JSONSerialization.data(withJSONObject: $0) }
+                .reduce(Data()) { $0 + $1 + Data("\n".utf8) }
+            let url = project.appendingPathComponent("\(id).jsonl")
+            try data.write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-age)], ofItemAtPath: url.path)
+        }
+        try write("a", [["type": "queue-operation"], ["type": "user", "cwd": "/Users/x/Proj",
+                        "message": ["content": "Montar o pitch\ncom detalhes"]]], age: 100)
+        try write("b", [["type": "user", "cwd": "/Users/x/Outra", "message": ["content": "oi"]],
+                        ["type": "custom-title", "customTitle": "Título novo"]], age: 10)
+        try write("c", [["type": "user", "message": ["content": "esta é a sessão atual"]]], age: 1)
+        let original = try Data(contentsOf: project.appendingPathComponent("a.jsonl"))
+        let list = ClaudeCodeSessions.list(root: root, excluding: ["c"])
+        try checkEqual(list.map(\.id), ["b", "a"])
+        try checkEqual(list[0].title, "Título novo")
+        try checkEqual(list[1].title, "Montar o pitch")
+        try checkEqual(list[1].folderName, "Proj")
+        try checkEqual(try Data(contentsOf: project.appendingPathComponent("a.jsonl")), original)
+        let kb = ClaudeProtocol.knowledge(documents: "### Fonte: a.md\n\nA", pastedContext: "colado",
+                                          conversation: "Pessoa: oi", conversationTitle: "T")
+        try check(kb.hasPrefix("### Fonte: a.md") && kb.contains("### Fonte: contexto") && kb.contains("conversa anterior \"T\""),
+                  "base com contexto e conversa")
+        try checkEqual(ClaudeProtocol.knowledge(documents: "", pastedContext: " ", conversation: ""), "")
     }
 
     static func unwrap<T>(_ value: T?, file: StaticString = #fileID, line: UInt = #line) throws -> T {

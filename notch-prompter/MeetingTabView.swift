@@ -124,7 +124,7 @@ struct MeetingTabView: View {
                 .onChange(of: meeting.provider) { _, _ in meeting.warmCache() }
 
                 if meeting.provider == .claudeCode {
-                    Text("Usa o Claude Code já instalado e logado neste Mac, com a sua assinatura. Não precisa de chave nem gasta créditos de API. Se aparecer erro de login, rode `claude` no Terminal e entre na sua conta.")
+                    Text("Padrão. Usa a sua assinatura do Claude por meio do Claude Code instalado e logado neste Mac. Não precisa de chave de API nem gasta créditos. Se aparecer erro de login, rode `claude` no Terminal e entre na sua conta.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -140,7 +140,7 @@ struct MeetingTabView: View {
                         .onChange(of: meeting.codeModel) { _, _ in meeting.warmCache() }
                     }
                 } else {
-                    Text("Usa a API da Anthropic com a sua chave; cada resposta gasta créditos da conta da API.")
+                    Text("Opcional, só para quem prefere a API: usa uma chave da Anthropic e cada resposta gasta créditos da conta da API. Com a assinatura (opção padrão) nada disso é necessário.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                     HStack {
@@ -199,6 +199,10 @@ struct MeetingTabView: View {
                 }
                 Text(meeting.knowledgeSummary)
                     .font(.system(size: 12, weight: .medium))
+
+                Divider()
+
+                ContextSection(meeting: meeting)
             }
             .padding(16)
         }
@@ -209,6 +213,71 @@ struct MeetingTabView: View {
         guard !question.isEmpty else { return }
         meeting.ask(question)
         typedQuestion = ""
+    }
+}
+
+// MARK: - Contexto: conversa do Claude Code e texto colado
+private struct ContextSection: View {
+    @ObservedObject var meeting: MeetingAssistant
+
+    private static let dateFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "dd/MM HH:mm"
+        return f
+    }()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Conversa de contexto")
+                .font(.system(size: 13, weight: .medium))
+            Text("Escolha uma conversa recente do Claude Code (app ou terminal) para o Claude já saber do que vocês falaram. O app só lê o texto (pedidos e respostas, sem ferramentas); a conversa original não é alterada nem recebe as perguntas da reunião.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Picker("", selection: $meeting.contextSessionID) {
+                    Text("Nenhuma").tag("")
+                    ForEach(meeting.contextSessions) { session in
+                        Text("\(Self.dateFormat.string(from: session.modified)) · \(session.folderName) · \(session.title)")
+                            .tag(session.id)
+                    }
+                }
+                .labelsHidden()
+                Button {
+                    meeting.refreshSessions()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .help("Atualizar a lista de conversas")
+            }
+            if !meeting.contextSessionSummary.isEmpty {
+                Text(meeting.contextSessionSummary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+
+            Text("Colar contexto")
+                .font(.system(size: 13, weight: .medium))
+                .padding(.top, 4)
+            Text("Conversas do claude.ai (site ou app) não ficam salvas neste Mac e não há como lê-las direto: copie o trecho que importa e cole aqui, ou importe um .md/.txt. O texto fica salvo só neste Mac e vai junto com a base de conhecimento.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            TextEditor(text: $meeting.pastedContext)
+                .font(.system(size: 12))
+                .frame(minHeight: 90, maxHeight: 160)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
+            HStack {
+                Button("Importar .md/.txt…") { meeting.importContextFile() }
+                Button("Limpar") { meeting.pastedContext = "" }
+                    .disabled(meeting.pastedContext.isEmpty)
+                Spacer()
+                let words = meeting.pastedContext.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+                Text("\(words.formatted()) palavras")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+            }
+        }
     }
 }
 

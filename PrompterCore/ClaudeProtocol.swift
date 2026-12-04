@@ -13,9 +13,11 @@ public enum ClaudeProtocol {
     e vai ler a sua resposta de relance, num teleprompter pequeno, enquanto fala.
 
     Regras:
-    - Responda somente com base na BASE DE CONHECIMENTO abaixo. Não invente números, nomes, prazos ou preços.
+    - Responda somente com base na BASE DE CONHECIMENTO abaixo (documentos, contexto colado pela pessoa e, \
+    se houver, uma conversa anterior dela com o Claude). Não invente números, nomes, prazos ou preços.
     - Formato: de 2 a 4 tópicos curtos (no máximo ~15 palavras cada), começando com "• ". Sem introdução, sem conclusão, sem títulos.
-    - Cite a fonte de cada tópico no fim dele, entre colchetes, com o nome do arquivo: [arquivo.pdf].
+    - Cite a fonte de cada tópico no fim dele, entre colchetes, com o nome do arquivo: [arquivo.pdf]. \
+    Para o texto colado use [contexto] e para a conversa anterior use [conversa].
     - Se a base não tiver a resposta, responda apenas: "Fora da base" e, se ajudar, um tópico dizendo o que a base cobre de mais próximo.
     - Responda no idioma em que a pergunta foi feita.
     - A transcrição pode ter erros de reconhecimento de fala; interprete com bom senso.
@@ -66,6 +68,22 @@ public enum ClaudeProtocol {
             "cache_control": ["type": "ephemeral"]
         ])
         return blocks
+    }
+
+    /// Junta documentos, contexto colado e conversa anterior num único texto de base.
+    public static func knowledge(documents: String, pastedContext: String, conversation: String,
+                                 conversationTitle: String = "") -> String {
+        var parts: [String] = []
+        let docs = documents.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !docs.isEmpty { parts.append(docs) }
+        let pasted = pastedContext.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !pasted.isEmpty { parts.append("### Fonte: contexto (texto colado pela pessoa)\n\n\(pasted)") }
+        let talk = conversation.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !talk.isEmpty {
+            let title = conversationTitle.isEmpty ? "" : " \"\(conversationTitle)\""
+            parts.append("### Fonte: conversa (conversa anterior\(title) da pessoa com o Claude)\n\n\(talk)")
+        }
+        return parts.joined(separator: "\n\n")
     }
 
     /// Instruções + base em texto único (system prompt do Claude Code).
