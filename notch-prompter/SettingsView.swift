@@ -7,6 +7,7 @@ enum SettingsTab: CaseIterable, Identifiable {
     case layout
     case behavior
     case voice
+    case meeting
     case shortcuts
 
     var id: Self { self }
@@ -18,6 +19,7 @@ enum SettingsTab: CaseIterable, Identifiable {
             case .layout: return "Layout"
             case .behavior: return "Behavior"
             case .voice: return "Voice"
+            case .meeting: return "Reunião"
             case .shortcuts: return "Shortcuts"
             }
         }
@@ -29,6 +31,7 @@ enum SettingsTab: CaseIterable, Identifiable {
         case .layout: return "macwindow"
         case .behavior: return "gearshape"
         case .voice: return "microphone"
+        case .meeting: return "person.2.wave.2"
         case .shortcuts: return "keyboard"
         }
     }
@@ -135,6 +138,8 @@ struct SettingsView: View {
                     BehaviorTabView(viewModel: viewModel)
                 case .voice:
                     VoiceTabView(viewModel: viewModel)
+                case .meeting:
+                    MeetingTabView(meeting: viewModel.meeting)
                 case .layout:
                     LayoutTabView(viewModel: viewModel)
                 case .shortcuts:
@@ -162,7 +167,7 @@ struct SettingsView: View {
                         }
                     }
                     .buttonStyle(.automatic)
-                    .disabled(viewModel.voiceActivation)
+                    .disabled(viewModel.voiceActivation || viewModel.followSpeech)
 
                     Button {
                         showResetConfirmation = true
@@ -345,6 +350,15 @@ struct AppearanceTabView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
 
+                SettingSlider(
+                    label: "Background opacity",
+                    value: $viewModel.opacity,
+                    range: 0.2...1.0,
+                    step: 0.05,
+                    unit: "",
+                    isPercentage: true
+                )
+
                 Divider()
 
                 Text("Fade Effects")
@@ -484,10 +498,53 @@ struct BehaviorTabView: View {
 // MARK: - Voice Tab
 struct VoiceTabView: View {
     @ObservedObject var viewModel: PrompterViewModel
+    private let locales = ["pt-BR", "pt-PT", "en-US", "en-GB", "es-ES", "es-MX", "fr-FR", "de-DE", "it-IT"]
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top, spacing: 10) {
+                    Toggle("", isOn: $viewModel.followSpeech)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Seguir minha fala")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("O prompter acompanha o que você lê em voz alta. Se você improvisar, ele espera; palavras já lidas ficam esmaecidas.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                HStack {
+                    Text("Idioma da fala")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    Picker("", selection: $viewModel.speechLocale) {
+                        ForEach(locales, id: \.self) { Text($0).tag($0) }
+                    }
+                    .labelsHidden()
+                    .frame(width: 120)
+                    .onChange(of: viewModel.speechLocale) { _, _ in
+                        viewModel.restartFollowingIfNeeded()
+                    }
+                    Spacer()
+                    Button("Voltar ao início") { viewModel.reset() }
+                        .controlSize(.small)
+                }
+
+                if !viewModel.followStatus.isEmpty {
+                    Text(viewModel.followStatus)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+
+                Divider()
+
                 HStack(alignment: .top, spacing: 10) {
                     Toggle("", isOn: $viewModel.voiceActivation)
                         .labelsHidden()
@@ -502,6 +559,9 @@ struct VoiceTabView: View {
                             .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .onChange(of: viewModel.voiceActivation) { _, enabled in
+                    if enabled { viewModel.followSpeech = false }
                 }
 
                 if viewModel.voiceActivation {
