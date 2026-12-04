@@ -69,10 +69,10 @@ O app é assinado com um requisito fixo pelo bundle id, então o macOS reconhece
 
 ### De onde vêm as respostas
 
-Na aba *Reunião* há dois provedores:
+Na aba *Reunião* há dois provedores. Tudo funciona pela assinatura; a API é só uma alternativa.
 
-- **Claude Code (assinatura)**, o padrão: usa o `claude` (Claude Code) já instalado e logado neste Mac, com a sua assinatura. Não precisa de chave nem gasta créditos de API. O app procura o `claude` pelo shell de login e em `~/.local/bin`, `/opt/homebrew/bin` e `/usr/local/bin`; se não achar ou se não estiver logado, mostra o erro (rode `claude` no Terminal e entre na sua conta). Ele roda sem ferramentas (só responde texto, não lê nem edita arquivos), numa pasta vazia em `~/Library/Caches/NotchPrompter`, e sem `ANTHROPIC_API_KEY` no ambiente. Um processo fica aberto entre as perguntas: medido aqui, a primeira palavra chega em ~0,7 s com o Sonnet (cerca de 1,2 s quando o processo precisa abrir). Modelos: Sonnet (padrão), Haiku ou Opus.
-- **API da Anthropic (chave)**: chamada direta à API de Mensagens, gastando créditos da conta da API. Cole a chave e clique em **Salvar no Keychain**; ela fica só no Keychain deste Mac. Também vale a variável `ANTHROPIC_API_KEY`, rodando o binário direto (o `open` não repassa variáveis): `ANTHROPIC_API_KEY=... ~/Applications/NotchPrompter.app/Contents/MacOS/NotchPrompter`. Modelos: Claude Opus 5.5 (padrão), Sonnet 5.5, Haiku 5.5 e Fable 5.2, com esforço baixo para responder rápido e a base em cache de prompt.
+- **Assinatura do Claude (padrão)**: usa o `claude` (Claude Code) já instalado e logado neste Mac, com a sua assinatura. Não precisa de chave nem gasta créditos de API. O app procura o `claude` pelo shell de login e em `~/.local/bin`, `/opt/homebrew/bin` e `/usr/local/bin`; se não achar ou se não estiver logado, mostra o erro (rode `claude` no Terminal e entre na sua conta). Ele roda sem ferramentas (só responde texto, não lê nem edita arquivos), numa pasta vazia em `~/Library/Caches/NotchPrompter`, e sem `ANTHROPIC_API_KEY` no ambiente. Um processo fica aberto entre as perguntas: medido aqui, a primeira palavra chega em ~0,7 s com o Sonnet (cerca de 1,2 s quando o processo precisa abrir). Modelos: Sonnet (padrão), Haiku ou Opus.
+- **API com chave (opcional)**: chamada direta à API de Mensagens, gastando créditos da conta da API. Cole a chave e clique em **Salvar no Keychain**; ela fica só no Keychain deste Mac. Também vale a variável `ANTHROPIC_API_KEY`, rodando o binário direto (o `open` não repassa variáveis): `ANTHROPIC_API_KEY=... ~/Applications/NotchPrompter.app/Contents/MacOS/NotchPrompter`. Modelos: Claude Opus 5.5 (padrão), Sonnet 5.5, Haiku 5.5 e Fable 5.2, com esforço baixo para responder rápido e a base em cache de prompt.
 
 Nunca coloque chaves em arquivos do repositório; `.env` e afins estão no `.gitignore`.
 
@@ -80,7 +80,15 @@ Nunca coloque chaves em arquivos do repositório; `.env` e afins estão no `.git
 
 Escolha na aba *Reunião* uma pasta com seus documentos (PDF, DOCX, PPTX, MD, TXT, CSV, inclusive em subpastas). O app lê o texto deles e manda junto com cada pergunta, para o Claude responder com base neles e citar o arquivo; se a resposta não estiver lá, ele diz "Fora da base". A aba mostra quantos arquivos e quantas palavras foram carregados, e o botão **Recarregar** lê a pasta de novo depois de você mudar os arquivos. Cada pergunta leva também as últimas perguntas e respostas e o último minuto de transcrição.
 
-Diagnóstico sem interface: `~/Applications/NotchPrompter.app/Contents/MacOS/NotchPrompter --knowledge <pasta> --ask "pergunta"` responde e grava o tempo e o texto em `~/Library/Caches/NotchPrompter/diagnostic.log`.
+### Conversa de contexto e texto colado
+
+- **Conversa de contexto**: um seletor lista as conversas recentes do Claude Code (app ou terminal), lidas de `~/.claude/projects` (data, pasta e título). Ao escolher uma, o app extrai só o texto dela (pedidos e respostas, sem ferramentas; nas muito longas, o primeiro pedido e a parte mais recente, até ~120 mil caracteres) e manda junto com a base. A conversa original não é alterada e não recebe as perguntas da reunião.
+  Também testei retomar a conversa com `claude --resume <id> --fork-session`: a primeira palavra saiu no mesmo tempo, mas cada abertura carrega a conversa inteira com ferramentas (150 mil tokens numa conversa de 5 MB, contra 23 mil extraindo o texto). Por isso o app extrai o texto e mantém o processo aberto.
+- **Colar contexto**: conversas do claude.ai (site ou app) não ficam neste Mac e não há forma oficial de lê-las. Copie o trecho importante e cole no campo, ou importe arquivos .md/.txt. O texto fica salvo só em `~/Library/Application Support/NotchPrompter/contexto-colado.txt`.
+
+As respostas citam `[conversa]` e `[contexto]` quando vêm dessas fontes.
+
+Diagnóstico sem interface: `~/Applications/NotchPrompter.app/Contents/MacOS/NotchPrompter --knowledge <pasta> [--context-session <id>] --ask "pergunta"` responde e grava o tempo e o texto em `~/Library/Caches/NotchPrompter/diagnostic.log`.
 
 ### Atribuição e licença
 

@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import AppKit
+import UniformTypeIdentifiers
 import PrompterCore
 
 /// Ouve a reunião (áudio do sistema), detecta perguntas e busca respostas no Claude
@@ -16,8 +17,8 @@ final class MeetingAssistant: ObservableObject {
         var id: String { rawValue }
         var name: String {
             switch self {
-            case .claudeCode: return "Claude Code (assinatura)"
-            case .api: return "API da Anthropic (chave)"
+            case .claudeCode: return "Assinatura do Claude (padrão)"
+            case .api: return "API com chave (opcional)"
             }
         }
     }
@@ -61,8 +62,23 @@ final class MeetingAssistant: ObservableObject {
     @Published private(set) var knowledgeSummary = "Nenhuma pasta carregada."
     @Published private(set) var isLoadingKnowledge = false
     @Published private(set) var apiKeySource: String = APIKeyStore.source
+    /// Conversas recentes do Claude Code que podem servir de contexto.
+    @Published private(set) var contextSessions: [ClaudeCodeSessions.Session] = []
+    /// Conversa escolhida ("" = nenhuma).
+    @Published var contextSessionID = ""
+    @Published private(set) var contextSessionSummary = ""
+    /// Texto colado pela pessoa (ex.: trechos de uma conversa do claude.ai). Salvo só neste Mac.
+    @Published var pastedContext = ""
 
     private(set) var knowledgeBaseText = ""
+    private var conversationText = ""
+    private var conversationTitle = ""
+
+    /// Documentos + texto colado + conversa escolhida: tudo o que vai como base para o Claude.
+    var combinedKnowledge: String {
+        ClaudeProtocol.knowledge(documents: knowledgeBaseText, pastedContext: pastedContext,
+                                 conversation: conversationText, conversationTitle: conversationTitle)
+    }
 
     // MARK: Internos
     private let transcriber = LiveTranscriber()
@@ -83,6 +99,15 @@ final class MeetingAssistant: ObservableObject {
         static let locale = "MeetingLocale"
         static let autoAnswer = "MeetingAutoAnswer"
         static let showInPrompter = "MeetingShowAnswerInPrompter"
+        static let contextSession = "MeetingContextSession"
+    }
+
+    /// Arquivo local do texto colado (fora do repositório e do iCloud).
+    private static var pastedContextFile: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("NotchPrompter", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("contexto-colado.txt")
     }
 
     init() {
@@ -103,6 +128,22 @@ final class MeetingAssistant: ObservableObject {
         $autoAnswer.dropFirst().sink { defaults.set($0, forKey: Keys.autoAnswer) }.store(in: &cancellables)
         $showAnswerInPrompter.dropFirst().sink { defaults.set($0, forKey: Keys.showInPrompter) }.store(in: &cancellables)
 
+        pastedContext = (try? String(contentsOf: Self.pastedContextFile, encoding: .utf8)) ?? ""
+        $pastedContext.dropFirst()
+            .debounce(for: .seconds(1.5), scheduler: DispatchQueue.main)
+            .removeDuplicates()
+            .sink { [weak self] text in
+                try? text.write(to: Self.pastedContextFile, atomically: true, encoding: .utf8)
+                self?.warmCache()
+            }
+            .store(in: &cancellables)
+        contextSessionID = defaults.string(forKey: Keys.contextSession) ?? ""
+        $contextSessionID.dropFirst().removeDuplicates().sink { [weak self] id in
+            defaults.set(id, forKey: Keys.contextSession)
+            self?.loadContextSession(id)
+        }
+        .store(in: &cancellables)
+
         transcriber.onPartial = { [weak self] text in self?.livePartial = text }
         transcriber.onFinal = { [weak self] text in self?.closeSentence(text) }
         transcriber.onError = { [weak self] message in self?.status = message }
@@ -121,6 +162,12 @@ final class MeetingAssistant: ObservableObject {
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "--ask"), i + 1 < args.count {
             let question = args[i + 1]
+            if let c = args.firstIndex(of: "--context-session"), c + 1 < args.count {
+                refreshSessions()
+                contextSessionID = args[c + 1]
+            } else {
+                contextSessionID = ""
+            }
             if let k = args.firstIndex(of: "--knowledge"), k + 1 < args.count {
                 loadKnowledge(from: URL(fileURLWithPath: args[k + 1], isDirectory: true), warm: true)
             }
@@ -130,6 +177,8 @@ final class MeetingAssistant: ObservableObject {
             return
         }
 
+        refreshSessions()
+        if !contextSessionID.isEmpty { loadContextSession(contextSessionID, warm: false) }
         if let path = defaults.string(forKey: Keys.folder) {
             let url = URL(fileURLWithPath: path, isDirectory: true)
             if FileManager.default.fileExists(atPath: url.path) {
@@ -262,7 +311,7 @@ final class MeetingAssistant: ObservableObject {
         currentAnswer = answer
         let answerID = answer.id
         let model = self.model
-        let knowledge = knowledgeBaseText
+        let knowledge = combinedKnowledge
 
         if provider == .claudeCode {
             codeClient.ask(model: codeModel, systemPrompt: ClaudeProtocol.systemPromptText(knowledgeBase: knowledge),
@@ -324,8 +373,8 @@ final class MeetingAssistant: ObservableObject {
                 NSLog("[ask] provedor=%@ base=%@ primeira palavra=%.2fs total=%.2fs aviso=%@\n%@",
                       self.provider.name, self.knowledgeSummary, first ?? -1, Date().timeIntervalSince(start),
                       answer.warning ?? "-", answer.text)
-                let line = String(format: "[ask] provedor=%@ primeira palavra=%.2fs total=%.2fs aviso=%@\n%@\n",
-                                  self.provider.name, first ?? -1, Date().timeIntervalSince(start),
+                let line = String(format: "[ask] provedor=%@ conversa=%@ primeira palavra=%.2fs total=%.2fs aviso=%@\n%@\n",
+                                  self.provider.name, self.contextSessionSummary, first ?? -1, Date().timeIntervalSince(start),
                                   answer.warning ?? "-", answer.text)
                 let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
                     .appendingPathComponent("NotchPrompter/diagnostic.log")
@@ -444,16 +493,91 @@ final class MeetingAssistant: ObservableObject {
         return (parts.joined(separator: "\n\n"), files, failures)
     }
 
+    // MARK: Contexto: conversa do Claude Code e texto colado
+
+    /// Relê a lista de conversas recentes do Claude Code (só metadados).
+    func refreshSessions() {
+        contextSessions = ClaudeCodeSessions.list()
+        if !contextSessionID.isEmpty, !contextSessions.contains(where: { $0.id == contextSessionID }) {
+            // Conversa antiga fora da lista: mantém se o arquivo ainda existe.
+            if let file = Self.sessionFile(id: contextSessionID),
+               let session = ClaudeCodeSessions.session(file: file) {
+                contextSessions.append(session)
+            }
+        }
+    }
+
+    private static func sessionFile(id: String) -> URL? {
+        let root = ClaudeCodeSessions.defaultRoot
+        guard let projects = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return nil }
+        return projects.map { $0.appendingPathComponent("\(id).jsonl") }
+            .first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// Lê o texto da conversa escolhida (só leitura; o arquivo original não muda).
+    private func loadContextSession(_ id: String, warm: Bool = true) {
+        guard !id.isEmpty else {
+            conversationText = ""
+            conversationTitle = ""
+            contextSessionSummary = ""
+            if warm { warmCache() }
+            return
+        }
+        guard let file = contextSessions.first(where: { $0.id == id })?.file ?? Self.sessionFile(id: id) else {
+            conversationText = ""
+            contextSessionSummary = "Não achei essa conversa em ~/.claude/projects."
+            return
+        }
+        let title = contextSessions.first { $0.id == id }?.title ?? id
+        contextSessionSummary = "Lendo a conversa…"
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let text = (try? ClaudeCodeSessions.transcript(of: file)) ?? ""
+            await MainActor.run {
+                guard let self, self.contextSessionID == id else { return }
+                self.conversationText = text
+                self.conversationTitle = title
+                let words = text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+                self.contextSessionSummary = text.isEmpty
+                    ? "A conversa não tem texto legível."
+                    : "\(words.formatted()) palavras da conversa entram como contexto (só leitura)."
+                if warm { self.warmCache() }
+            }
+        }
+    }
+
+    /// Importa um .md/.txt para o campo "Colar contexto" (acrescenta ao que já houver).
+    func importContextFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.plainText, .text] + ["md", "markdown", "txt"].compactMap { UTType(filenameExtension: $0) }
+        panel.message = "Escolha arquivos .md ou .txt com o contexto (ex.: uma conversa exportada do claude.ai)"
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK else { return }
+        var added: [String] = []
+        for url in panel.urls {
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            added.append("--- \(url.lastPathComponent) ---\n\(text.trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
+        guard !added.isEmpty else {
+            status = "Não consegui ler o arquivo como texto."
+            return
+        }
+        let current = pastedContext.trimmingCharacters(in: .whitespacesAndNewlines)
+        pastedContext = ([current].filter { !$0.isEmpty } + added).joined(separator: "\n\n")
+    }
+
     /// Aquece o cache da base (max_tokens 0). Erros ignorados.
     func warmCache() {
         if provider == .claudeCode {
             codeClient.prewarm(model: codeModel,
-                               systemPrompt: ClaudeProtocol.systemPromptText(knowledgeBase: knowledgeBaseText))
+                               systemPrompt: ClaudeProtocol.systemPromptText(knowledgeBase: combinedKnowledge))
             return
         }
-        guard let apiKey = APIKeyStore.load(), !knowledgeBaseText.isEmpty else { return }
+        let knowledge = combinedKnowledge
+        guard let apiKey = APIKeyStore.load(), !knowledge.isEmpty else { return }
         let model = self.model
-        let knowledge = knowledgeBaseText
         Task.detached { [client] in
             await client.warmCache(model: model, apiKey: apiKey, knowledgeBase: knowledge)
         }
