@@ -54,7 +54,7 @@ func forward(tool: String, arguments: [String: Any]) -> (ok: Bool, text: String)
             lastError = error.localizedDescription
         }
     }
-    return (false, "O NotchPrompter não respondeu (\(lastError)). Abra o app NotchPrompter e tente de novo.")
+    return (false, "O NotchPrompter AI não respondeu (\(lastError)). Abra o app NotchPrompter AI (~/Applications/NotchPrompter.app) e tente de novo.")
 }
 
 let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"

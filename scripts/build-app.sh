@@ -14,6 +14,8 @@ cd "$ROOT"
 
 CONFIG="${CONFIG:-release}"
 APP_NAME="NotchPrompter"
+# Nome exibido, diferente do NotchPrompter original para não confundir os dois apps.
+DISPLAY_NAME="NotchPrompter AI"
 BUNDLE_ID="io.github.felipetrevizam.notchprompter"
 OUT_DIR="$ROOT/build"
 # O .app é montado fora de pastas sincronizadas com o iCloud (Desktop/Documentos), que adicionam
@@ -94,8 +96,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>$APP_NAME</string>
-    <key>CFBundleDisplayName</key><string>$APP_NAME</string>
+    <key>CFBundleName</key><string>$DISPLAY_NAME</string>
+    <key>CFBundleDisplayName</key><string>$DISPLAY_NAME</string>
     <key>CFBundleExecutable</key><string>$APP_NAME</string>
     <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
     <key>CFBundlePackageType</key><string>APPL</string>
