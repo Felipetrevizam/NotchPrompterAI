@@ -35,10 +35,33 @@ struct NotchPrompterApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let viewModel = PrompterViewModel()
     private var prompterWindow: PrompterWindow!
+    private var toolbarWindow: ToolbarWindow!
+    private var controlServer: ControlServer!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         prompterWindow = PrompterWindow(viewModel: viewModel)
+        toolbarWindow = ToolbarWindow(viewModel: viewModel) { [weak self] in
+            self?.prompterWindow.restingFrame ?? .zero
+        }
+        controlServer = ControlServer(viewModel: viewModel)
+        controlServer.start()
         NSApp.setActivationPolicy(.accessory)
+
+        // Diagnóstico: `--install-mcp` faz o mesmo que o botão "Instalar no Claude" e grava o relatório no log.
+        if ProcessInfo.processInfo.arguments.contains("--install-mcp") {
+            DispatchQueue.global().async {
+                let report = MCPInstaller.install()
+                let status = MCPInstaller.status()
+                let text = "[install-mcp]\n\(report)\n\(status.desktop)\n\(status.code)\n"
+                let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent("NotchPrompter/diagnostic.log")
+                try? text.write(to: url, atomically: true, encoding: .utf8)
+            }
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        controlServer?.stop()
     }
 }
 
@@ -59,14 +82,22 @@ struct MenuContent: View {
 
         Divider()
 
-        Button("Play") {
-               viewModel.play()
+        Button(viewModel.isPlaying ? "Pausar" : "Rolar") {
+            viewModel.togglePlayPause()
         }
-
         .disabled(viewModel.voiceActivation || viewModel.followSpeech)
         .keyboardShortcut("p", modifiers: [.command, .option])
 
+        Button("Slide anterior") { _ = viewModel.goToPreviousSlide() }
+        Button("Próximo slide") { _ = viewModel.goToNextSlide() }
+
         Toggle("Seguir minha fala", isOn: $viewModel.followSpeech)
+
+        Toggle("Barra de ferramentas", isOn: $viewModel.showToolbar)
+
+        Button("Importar apresentação…") {
+            viewModel.chooseAndImportPresentation()
+        }
 
         Divider()
 

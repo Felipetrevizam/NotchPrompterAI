@@ -64,6 +64,15 @@ final class PrompterViewModel: ObservableObject {
     @Published var opacity: Double = 1.0
 
     // MARK: Seguir a fala
+    /// Nome da reunião/apresentação do roteiro atual (definido pelo MCP ou pela importação).
+    @Published var scriptTitle: String = UserDefaults.standard.string(forKey: "PrompterScriptTitle") ?? ""
+    /// Barra de ferramentas flutuante abaixo do prompter.
+    @Published var showToolbar: Bool = UserDefaults.standard.object(forKey: "PrompterShowToolbar") as? Bool ?? true
+    /// Nível do microfone (0…1) enquanto "Seguir minha fala" está ligado.
+    @Published var micLevel: Float = 0
+    private var saveScheduled = false
+    @Published var importStatus: String = ""
+    @Published var isImporting = false
     @Published var followSpeech: Bool = false
     @Published var speechLocale: String = "pt-BR"
     /// Quantos caracteres do roteiro já foram lidos (para esmaecer e posicionar).
@@ -162,6 +171,9 @@ final class PrompterViewModel: ObservableObject {
             .store(in: &cancellables)
 
         setUpSpeechFollowing()
+
+        $scriptTitle.dropFirst().sink { UserDefaults.standard.set($0, forKey: "PrompterScriptTitle") }.store(in: &cancellables)
+        $showToolbar.dropFirst().sink { UserDefaults.standard.set($0, forKey: "PrompterShowToolbar") }.store(in: &cancellables)
 
         $enableGlobalKeyboardShortcuts
             .removeDuplicates()
@@ -418,7 +430,19 @@ final class PrompterViewModel: ObservableObject {
         speechLocale = defaults.string(forKey: Keys.speechLocale) ?? "pt-BR"
     }
 
+    /// Os sinks de @Published rodam antes do valor novo ser gravado na propriedade (willSet):
+    /// salvar na hora gravaria o valor antigo (e a última edição do roteiro se perdia ao fechar).
+    /// Por isso salva no próximo ciclo da main thread, juntando várias mudanças numa gravação.
     private func saveSettings() {
+        guard !saveScheduled else { return }
+        saveScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            self?.saveScheduled = false
+            self?.saveSettingsNow()
+        }
+    }
+
+    private func saveSettingsNow() {
         let defaults = UserDefaults.standard
         defaults.set(text, forKey: Keys.text)
         defaults.set(speed, forKey: Keys.speed)

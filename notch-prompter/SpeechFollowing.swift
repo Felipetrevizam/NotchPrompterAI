@@ -36,6 +36,7 @@ extension PrompterViewModel {
             self.meeting.addTranscriptLine(text, speaker: .me)
         }
         micTranscriber.onError = { [weak self] message in self?.followStatus = message }
+        micSource.onLevel = { [weak self] level in self?.micLevel = level }
         micTranscriber.onStopped = { [weak self] issue in
             guard let self else { return }
             self.followIssue = issue
@@ -131,6 +132,7 @@ extension PrompterViewModel {
     }
 
     private func stopFollowing() {
+        micLevel = 0
         micSource.stop()
         micTranscriber.stop()
         followStatus = ""
@@ -159,16 +161,56 @@ extension PrompterViewModel {
     /// Converte a posição em caracteres num offset: fração de caracteres × altura do conteúdo,
     /// deixando a linha atual no terço superior da janela.
     func scrollToReadPosition() {
+        scroll(toCharacter: readCharacterCount)
+    }
+
+    // O prompter mostra "\n" + texto + "\n\n[the end]" com 32 pt de margem no topo.
+    private var displayedCharacterCount: Double { Double(scriptBaseText.count + 1 + 12) }
+    private var scrollTopPadding: CGFloat { 32 }
+
+    /// Rola para que o caractere `position` fique no terço superior da janela.
+    func scroll(toCharacter position: Int) {
         guard contentHeight > 0 else { return }
-        // O prompter mostra "\n" + texto + "\n\n[the end]" com 32 pt de margem no topo.
-        let displayedCount = Double(scriptBaseText.count + 1 + 12)
-        let fraction = Double(readCharacterCount + 1) / max(displayedCount, 1)
-        let topPadding: CGFloat = 32
-        let textHeight = max(contentHeight - topPadding, 0)
-        let lineY = topPadding + CGFloat(fraction) * textHeight
+        let fraction = Double(position + 1) / max(displayedCharacterCount, 1)
+        let textHeight = max(contentHeight - scrollTopPadding, 0)
+        let lineY = scrollTopPadding + CGFloat(fraction) * textHeight
         let target = min(max(lineY - prompterHeight / 3, 0), contentHeight)
         withAnimation(.easeInOut(duration: 0.45)) {
             offset = target
         }
+    }
+
+    /// Caractere do roteiro que está no terço superior da janela agora (inverso de `scroll(toCharacter:)`).
+    var characterAtReadingLine: Int {
+        if followSpeech, readCharacterCount > 0 { return readCharacterCount }
+        guard contentHeight > 0 else { return 0 }
+        let textHeight = max(contentHeight - scrollTopPadding, 1)
+        let lineY = offset + prompterHeight / 3
+        let fraction = Double((lineY - scrollTopPadding) / textHeight)
+        return max(0, Int(fraction * displayedCharacterCount) - 1)
+    }
+
+    /// Vai para um caractere do roteiro e, se estiver seguindo a fala, move o alinhador junto.
+    func jump(toCharacter position: Int) {
+        if followSpeech {
+            let word = aligner.tokens.firstIndex { $0.characterOffset >= position } ?? aligner.wordCount
+            aligner.reset(to: word)
+            carryWords = []
+            wordsSinceAdvance = 0
+            readCharacterCount = word > 0 ? aligner.characterOffset(forPosition: word) : 0
+        }
+        scroll(toCharacter: position)
+    }
+
+    func goToNextSlide() -> Int? {
+        guard let marker = ScriptMarkers.next(after: characterAtReadingLine, in: scriptBaseText) else { return nil }
+        jump(toCharacter: marker.offset)
+        return marker.number
+    }
+
+    func goToPreviousSlide() -> Int? {
+        guard let marker = ScriptMarkers.previous(before: characterAtReadingLine, in: scriptBaseText) else { return nil }
+        jump(toCharacter: marker.offset)
+        return marker.number
     }
 }
