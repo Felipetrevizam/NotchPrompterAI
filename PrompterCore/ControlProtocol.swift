@@ -29,25 +29,25 @@ public enum ControlTools {
     public static let definitions: [[String: Any]] = [
         [
             "name": "get_status",
-            "description": "Mostra o estado do teleprompter NotchPrompter: roteiro atual (início e número de slides), posição, contexto da reunião, base de conhecimento, notas, perguntas previstas e modos ligados (rolagem, seguir fala, ouvir reunião). Use antes e depois de preparar uma reunião.",
+            "description": "NotchPrompter AI (teleprompter de reuniões neste Mac, bundle io.github.felipetrevizam.notchprompter). Mostra o estado do teleprompter: roteiro atual (início e número de slides), posição, contexto da reunião, base de conhecimento, notas, perguntas previstas e modos ligados (rolagem, seguir fala, ouvir reunião). Use antes e depois de preparar uma reunião.",
             "inputSchema": schema([:])
         ],
         [
             "name": "set_script",
-            "description": "Define o roteiro que aparece no teleprompter (substitui o atual e volta ao início). Use um cabeçalho [Slide N] no começo de cada slide; trechos entre colchetes, como [pausa] ou [notas: ...], aparecem esmaecidos e não são lidos em voz alta.",
+            "description": "NotchPrompter AI: Define o roteiro que aparece no teleprompter (substitui o atual e volta ao início). Use um cabeçalho [Slide N] no começo de cada slide; trechos entre colchetes, como [pausa] ou [notas: ...], aparecem esmaecidos e não são lidos em voz alta.",
             "inputSchema": schema(["text": text("Roteiro completo, em texto simples.", max: maxScriptCharacters),
                                    "title": text("Nome da reunião ou da apresentação (opcional).", max: maxTitleCharacters)],
                                   required: ["text"])
         ],
         [
             "name": "import_presentation",
-            "description": "Importa uma apresentação do Mac como roteiro: PPTX (notas do orador de cada slide; sem notas, o texto do slide), PDF (texto por página), TXT ou MD. Recebe o caminho absoluto do arquivo.",
+            "description": "NotchPrompter AI: Importa uma apresentação do Mac como roteiro: PPTX (notas do orador de cada slide; sem notas, o texto do slide), PDF (texto por página), TXT ou MD. Recebe o caminho absoluto do arquivo.",
             "inputSchema": schema(["path": text("Caminho absoluto do arquivo (.pptx, .pdf, .txt, .md). Aceita ~.", max: 2048)],
                                   required: ["path"])
         ],
         [
             "name": "set_meeting_context",
-            "description": "Envia o contexto da reunião para o Claude que responde durante a reunião: objetivo, participantes, decisões, números e o resumo desta conversa. É o jeito de levar o conteúdo de um chat do Claude para o teleprompter. Por padrão acrescenta ao contexto existente; use replace=true para substituir.",
+            "description": "NotchPrompter AI: Envia o contexto da reunião para o Claude que responde durante a reunião: objetivo, participantes, decisões, números e o resumo desta conversa. É o jeito de levar o conteúdo de um chat do Claude para o teleprompter. Por padrão acrescenta ao contexto existente; use replace=true para substituir.",
             "inputSchema": schema(["text": text("Contexto em texto simples ou Markdown.", max: maxContextCharacters),
                                    "title": text("Título do bloco de contexto (opcional).", max: maxTitleCharacters),
                                    "replace": ["type": "boolean", "description": "true substitui todo o contexto atual; false (padrão) acrescenta."]],
@@ -55,31 +55,31 @@ public enum ControlTools {
         ],
         [
             "name": "set_knowledge_folder",
-            "description": "Escolhe a pasta de documentos da base de conhecimento (PDF, DOCX, PPTX, MD, TXT, CSV, inclusive subpastas). O Claude responde às perguntas da reunião com base nesses arquivos.",
+            "description": "NotchPrompter AI: Escolhe a pasta de documentos da base de conhecimento (PDF, DOCX, PPTX, MD, TXT, CSV, inclusive subpastas). O Claude responde às perguntas da reunião com base nesses arquivos.",
             "inputSchema": schema(["path": text("Caminho absoluto da pasta. Aceita ~.", max: 2048)], required: ["path"])
         ],
         [
             "name": "add_knowledge_note",
-            "description": "Acrescenta uma nota à base de conhecimento da reunião (ex.: tabela de preços, dados do cliente, respostas a objeções). Fica salva até ser apagada com clear_meeting_prep.",
+            "description": "NotchPrompter AI: Acrescenta uma nota à base de conhecimento da reunião (ex.: tabela de preços, dados do cliente, respostas a objeções). Fica salva até ser apagada com clear_meeting_prep.",
             "inputSchema": schema(["title": text("Título curto da nota.", max: maxTitleCharacters),
                                    "text": text("Conteúdo da nota.", max: maxNoteCharacters)],
                                   required: ["title", "text"])
         ],
         [
             "name": "add_expected_qa",
-            "description": "Registra uma pergunta prevista e a resposta preparada. Durante a reunião, quando alguém fizer uma pergunta parecida, o Claude usa esta resposta primeiro.",
+            "description": "NotchPrompter AI: Registra uma pergunta prevista e a resposta preparada. Durante a reunião, quando alguém fizer uma pergunta parecida, o Claude usa esta resposta primeiro.",
             "inputSchema": schema(["question": text("Pergunta que pode surgir.", max: maxQACharacters),
                                    "answer": text("Resposta preparada, curta, para ler no teleprompter.", max: maxQACharacters)],
                                   required: ["question", "answer"])
         ],
         [
             "name": "clear_meeting_prep",
-            "description": "Apaga a preparação da reunião: notas, perguntas previstas e, se pedido, o contexto. Não mexe no roteiro nem na pasta de documentos.",
+            "description": "NotchPrompter AI: Apaga a preparação da reunião: notas, perguntas previstas e, se pedido, o contexto. Não mexe no roteiro nem na pasta de documentos.",
             "inputSchema": schema(["include_context": ["type": "boolean", "description": "true também apaga o contexto da reunião."]])
         ],
         [
             "name": "prompter_control",
-            "description": "Controla o teleprompter: play (rolar), pause, reset (voltar ao início), show/hide (mostrar ou esconder), next_slide/previous_slide (ir ao próximo [Slide N] ou ao anterior), toggle_toolbar (mostrar ou esconder a barra de ferramentas), slide_sync_on/slide_sync_off (seguir ou não o slide aberto no PowerPoint/Keynote).",
+            "description": "NotchPrompter AI: Controla o teleprompter: play (rolar), pause, reset (voltar ao início), show/hide (mostrar ou esconder), next_slide/previous_slide (ir ao próximo [Slide N] ou ao anterior), toggle_toolbar (mostrar ou esconder a barra de ferramentas), slide_sync_on/slide_sync_off (seguir ou não o slide aberto no PowerPoint/Keynote).",
             "inputSchema": schema(["action": ["type": "string", "enum": controlActions, "description": "Ação a executar."]],
                                   required: ["action"])
         ]
@@ -152,7 +152,7 @@ public enum ControlMessage {
 
     public static func parseResponse(_ data: Data) -> (ok: Bool, text: String) {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return (false, "Resposta inválida do NotchPrompter.")
+            return (false, "Resposta inválida do NotchPrompter AI.")
         }
         return (json["ok"] as? Bool ?? false, json["text"] as? String ?? "")
     }
@@ -192,8 +192,8 @@ public struct MCPServerCore {
             return result(id: id, [
                 "protocolVersion": requested ?? Self.defaultProtocolVersion,
                 "capabilities": ["tools": ["listChanged": false]],
-                "serverInfo": ["name": Self.serverName, "title": "NotchPrompter", "version": version],
-                "instructions": "Prepara o teleprompter NotchPrompter (macOS) para uma reunião: roteiro, contexto, notas, perguntas previstas e controles. Para levar o conteúdo deste chat, resuma o que importa e envie com set_meeting_context."
+                "serverInfo": ["name": Self.serverName, "title": "NotchPrompter AI", "version": version],
+                "instructions": "Ferramentas do NotchPrompter AI, o teleprompter de reuniões instalado neste Mac (bundle io.github.felipetrevizam.notchprompter; não confundir com o NotchPrompter original). Preparam o teleprompter para uma reunião: roteiro, contexto, notas, perguntas previstas e controles. Para levar o conteúdo deste chat, resuma o que importa e envie com set_meeting_context."
             ])
         case "ping":
             return result(id: id, [:])

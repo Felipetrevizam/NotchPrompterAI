@@ -112,6 +112,8 @@ O app traz um servidor MCP (`NotchPrompter.app/Contents/MacOS/notchprompter-mcp`
 - no app Claude (Desktop), acrescentando `notchprompter` em `mcpServers` de `~/Library/Application Support/Claude/claude_desktop_config.json`, sem mexer nas outras entradas e com um backup `claude_desktop_config.backup-<data>.json` na mesma pasta. Depois, feche o app Claude (⌘Q) e abra de novo;
 - no Claude Code, com `claude mcp add --scope user notchprompter -- <executável>` (vale para todas as pastas).
 
+Se as ferramentas não aparecerem num chat do app Claude, o app ainda não foi reiniciado: ele só lê `claude_desktop_config.json` ao abrir. Feche com ⌘Q (fechar a janela não basta) e abra de novo. O log `~/Library/Logs/Claude/main.log` deve mostrar `Connected to notchprompter`. O app aparece como **NotchPrompter AI**, para não ser confundido com o NotchPrompter original.
+
 Em qualquer chat, peça, por exemplo: *"prepare o teleprompter para a reunião de amanhã com este roteiro e o contexto desta conversa"*. O chat usa as ferramentas:
 
 | Ferramenta | O que faz |
