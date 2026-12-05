@@ -5,6 +5,7 @@ import AVFoundation
 import Accelerate
 import SwiftUI
 import HotKey
+import PrompterCore
 
 final class PrompterViewModel: ObservableObject {
 
@@ -60,6 +61,49 @@ final class PrompterViewModel: ObservableObject {
     @Published var enableGlobalKeyboardShortcuts: Bool = false
     @Published var speedIncrement: Double = 2.0
     @Published var manualScrollAmount: Double = 50.0
+    @Published var opacity: Double = 1.0
+
+    // MARK: Seguir a fala
+    /// Nome da reunião/apresentação do roteiro atual (definido pelo MCP ou pela importação).
+    @Published var scriptTitle: String = UserDefaults.standard.string(forKey: "PrompterScriptTitle") ?? ""
+    /// Barra de ferramentas flutuante abaixo do prompter.
+    @Published var showToolbar: Bool = UserDefaults.standard.object(forKey: "PrompterShowToolbar") as? Bool ?? true
+    /// Nível do microfone (0…1) enquanto "Seguir minha fala" está ligado.
+    @Published var micLevel: Float = 0
+    /// Sincronizar com o slide aberto no PowerPoint/Keynote.
+    @Published var slideSyncEnabled: Bool = UserDefaults.standard.object(forKey: "PrompterSlideSync") as? Bool ?? false
+    /// Última leitura ("PowerPoint · slide 4/12").
+    @Published var slideReading: SlideSync.Reading?
+    /// Aviso da sincronização (permissão, contagem diferente, nenhuma apresentação aberta).
+    @Published var slideSyncWarning: String = ""
+    let slideSync = SlideSyncController()
+    private var saveScheduled = false
+    @Published var importStatus: String = ""
+    @Published var isImporting = false
+    @Published var followSpeech: Bool = false
+    @Published var speechLocale: String = "pt-BR"
+    /// Quantos caracteres do roteiro já foram lidos (para esmaecer e posicionar).
+    @Published var readCharacterCount: Int = 0
+    @Published var followStatus: String = ""
+    /// Problema que impede seguir a fala (mostrado com botão para os Ajustes).
+    @Published var followIssue: TranscriberIssue?
+    /// Últimas palavras reconhecidas do microfone.
+    @Published var lastHeard: String = ""
+    /// Palavras ouvidas desde o último avanço do cursor (para avisar quando nada bate).
+    @Published var wordsSinceAdvance: Int = 0
+    var aligner = SpeechAligner(script: "")
+    var carryWords: [String] = []
+    let micTranscriber = LiveTranscriber()
+    let micSource = MicrophoneSource()
+
+    // MARK: Reunião
+    let meeting = MeetingAssistant()
+
+    /// Altura do conteúdo do prompter, medida pela view (para parar no fim).
+    var contentHeight: CGFloat = 0
+    /// Momento da última detecção de voz (ativação por voz).
+    private var lastVoiceDetected: CFTimeInterval = 0
+    private let voiceHoldSeconds: CFTimeInterval = 0.6
 
     var backScrollAmount: Double = 20.0 // pixels to scroll back
 
@@ -67,6 +111,7 @@ final class PrompterViewModel: ObservableObject {
     private var timerCancellable: AnyCancellable?
     private var lastTick: CFTimeInterval?
     private var cancellables: Set<AnyCancellable> = []
+    var cancellablesForFollowing: Set<AnyCancellable> = []
 
     // MARK: Global keyboard shortcuts
     private var playPauseHotKey: HotKey?
@@ -96,6 +141,7 @@ final class PrompterViewModel: ObservableObject {
         static let fontDesign = "FontDesign"
         static let selectedScreenIndex = "SelectedScreenIndex"
         static let opacity = "PrompterOpacity"
+        static let speechLocale = "SpeechLocale"
         static let enableTopFade = "EnableTopFade"
         static let enableBottomFade = "EnableBottomFade"
         static let topFadeHeight = "TopFadeHeight"
@@ -115,7 +161,10 @@ final class PrompterViewModel: ObservableObject {
     init() {
         loadSettings()
         observeSettingsChanges()
-//        setupKeyboardShortcuts()
+        timerCancellable = CADisplayLinkPublisher()
+            .sink { [weak self] timestamp in
+                self?.tick(current: timestamp)
+            }
         $voiceActivation
             .removeDuplicates()
             .sink { [weak self] enabled in
@@ -127,6 +176,19 @@ final class PrompterViewModel: ObservableObject {
                 }
             }
             .store(in: &cancellables)
+
+        setUpSpeechFollowing()
+
+        $scriptTitle.dropFirst().sink { UserDefaults.standard.set($0, forKey: "PrompterScriptTitle") }.store(in: &cancellables)
+        // Roteiro novo: a próxima leitura do slide salta de novo, mesmo sem o slide mudar.
+        $text.removeDuplicates().dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.slideReading = nil }
+        }.store(in: &cancellables)
+        $slideSyncEnabled.removeDuplicates().sink { [weak self] enabled in
+            UserDefaults.standard.set(enabled, forKey: "PrompterSlideSync")
+            DispatchQueue.main.async { self?.updateSlideSync() }
+        }.store(in: &cancellables)
+        $showToolbar.dropFirst().sink { UserDefaults.standard.set($0, forKey: "PrompterShowToolbar") }.store(in: &cancellables)
 
         $enableGlobalKeyboardShortcuts
             .removeDuplicates()
@@ -170,23 +232,24 @@ final class PrompterViewModel: ObservableObject {
     }
 
 
+    private var audioLevelCancellable: AnyCancellable?
+
     func monitorAudio(){
         if(audioMonitor == nil){
             audioMonitor = AudioMonitor()
         }
 
-        audioMonitor!.$rmsLevel
+        audioLevelCancellable = audioMonitor!.$rmsLevel
             .receive(on: DispatchQueue.main)
             .sink { [weak self] rmsLevel in
                 guard let self = self else { return }
                 let detected = rmsLevel > self.audioThreshold
 //                print("Audio monitor - activation: \(detected) rms: \(rmsLevel) threshold: \(self.audioThreshold)")
                 if detected {
-                    self.lastTick = nil
+                    self.lastVoiceDetected = CFAbsoluteTimeGetCurrent()
                 }
-
+                self.objectWillChange.send() // atualiza o medidor de nível na aba Voice
             }
-            .store(in: &cancellables)
 
         audioMonitor!.startMonitoring()
     }
@@ -195,27 +258,32 @@ final class PrompterViewModel: ObservableObject {
     // MARK: Play/Pause
     func play() {
         lastTick = nil
-        offset = 0
         isPlaying = true
     }
 
     func pause() {
         isPlaying = false
-        offset = 0
+        lastTick = nil
+    }
+
+    func togglePlayPause() {
+        isPlaying ? pause() : play()
     }
 
     func reset() {
         isPlaying = false
         lastTick = nil
+        offset = 0
+        resetSpeechPosition()
     }
 
     func scrollBack() {
-        offset = max(127, offset - backScrollAmount)
+        offset = max(0, offset - backScrollAmount)
     }
 
     // MARK: Manual Scroll Control
     func scrollUp() {
-        offset = max(127, offset - manualScrollAmount)
+        offset = max(0, offset - manualScrollAmount)
     }
 
     func scrollDown() {
@@ -232,17 +300,61 @@ final class PrompterViewModel: ObservableObject {
     }
 
     private func tick(current: CFTimeInterval) {
-        guard isPlaying else { return }
+        // Seguir a fala controla o offset por conta própria.
+        let voiceActive = voiceActivation && (current - lastVoiceDetected) < voiceHoldSeconds
+        guard (isPlaying || voiceActive) && !followSpeech else {
+            lastTick = nil
+            return
+        }
 
         let dt: CFTimeInterval
         if let last = lastTick {
-            dt = current - last + ((1.0 / 180.0) + current)
+            dt = min(max(current - last, 0), 0.1) // evita saltos depois de pausas do display link
         } else {
-            dt = -1
+            dt = 0
         }
         lastTick = current
 
         offset += CGFloat(speed) * CGFloat(dt)
+
+        // Para no fim do texto.
+        if contentHeight > 0, offset > contentHeight {
+            offset = contentHeight
+            if isPlaying { pause() }
+        }
+    }
+
+    // MARK: Global keyboard shortcuts
+    private func registerGlobalKeyboardShortcuts() {
+        unregisterGlobalKeyboardShortcuts()
+        let modifiers: NSEvent.ModifierFlags = [.control, .option]
+
+        playPauseHotKey = HotKey(key: .p, modifiers: modifiers)
+        playPauseHotKey?.keyDownHandler = { [weak self] in self?.togglePlayPause() }
+
+        showHideHotKey = HotKey(key: .h, modifiers: modifiers)
+        showHideHotKey?.keyDownHandler = { [weak self] in self?.isPrompterVisible.toggle() }
+
+        decreaseSpeedHotKey = HotKey(key: .leftArrow, modifiers: modifiers)
+        decreaseSpeedHotKey?.keyDownHandler = { [weak self] in self?.decreaseSpeed() }
+
+        increaseSpeedHotKey = HotKey(key: .rightArrow, modifiers: modifiers)
+        increaseSpeedHotKey?.keyDownHandler = { [weak self] in self?.increaseSpeed() }
+
+        scrollUpHotKey = HotKey(key: .upArrow, modifiers: modifiers)
+        scrollUpHotKey?.keyDownHandler = { [weak self] in self?.scrollUp() }
+
+        scrollDownHotKey = HotKey(key: .downArrow, modifiers: modifiers)
+        scrollDownHotKey?.keyDownHandler = { [weak self] in self?.scrollDown() }
+    }
+
+    private func unregisterGlobalKeyboardShortcuts() {
+        playPauseHotKey = nil
+        showHideHotKey = nil
+        increaseSpeedHotKey = nil
+        decreaseSpeedHotKey = nil
+        scrollUpHotKey = nil
+        scrollDownHotKey = nil
     }
 
     // MARK: Settings persistence
@@ -260,7 +372,10 @@ final class PrompterViewModel: ObservableObject {
         $selectedScreenIndex.sink { [weak self] _ in self?.saveSettings() }.store(in: &cancellables)
         $enableTopFade.sink { [weak self] _ in self?.saveSettings() }.store(in: &cancellables)
         $enableBottomFade.sink { [weak self] _ in self?.saveSettings() }.store(in: &cancellables)
+        $topFadeHeight.sink { [weak self] _ in self?.saveSettings() }.store(in: &cancellables)
         $bottomFadeHeight.sink { [weak self] _ in self?.saveSettings() }.store(in: &cancellables)
+        $opacity.sink { [weak self] _ in self?.saveSettings() }.store(in: &cancellables)
+        $speechLocale.sink { [weak self] _ in self?.saveSettings() }.store(in: &cancellables)
         $showHoverControls.sink { [weak self] _ in self?.saveSettings() }.store(in: &cancellables)
         $hideFromScreenRecording.sink { [weak self] _ in self?.saveSettings() }.store(in: &cancellables)
         $prompterTheme.sink { [weak self] _ in self?.saveSettings() }.store(in: &cancellables)
@@ -325,9 +440,24 @@ final class PrompterViewModel: ObservableObject {
         if speedIncrement == 0 { speedIncrement = 2.0 }
         manualScrollAmount = defaults.double(forKey: Keys.manualScrollAmount)
         if manualScrollAmount == 0 { manualScrollAmount = 50.0 }
+        let savedOpacity = defaults.double(forKey: Keys.opacity)
+        opacity = savedOpacity == 0 ? 1.0 : savedOpacity
+        speechLocale = defaults.string(forKey: Keys.speechLocale) ?? "pt-BR"
     }
 
+    /// Os sinks de @Published rodam antes do valor novo ser gravado na propriedade (willSet):
+    /// salvar na hora gravaria o valor antigo (e a última edição do roteiro se perdia ao fechar).
+    /// Por isso salva no próximo ciclo da main thread, juntando várias mudanças numa gravação.
     private func saveSettings() {
+        guard !saveScheduled else { return }
+        saveScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            self?.saveScheduled = false
+            self?.saveSettingsNow()
+        }
+    }
+
+    private func saveSettingsNow() {
         let defaults = UserDefaults.standard
         defaults.set(text, forKey: Keys.text)
         defaults.set(speed, forKey: Keys.speed)
@@ -353,6 +483,8 @@ final class PrompterViewModel: ObservableObject {
         defaults.set(enableGlobalKeyboardShortcuts, forKey: Keys.enableGlobalKeyboardShortcuts)
         defaults.set(speedIncrement, forKey: Keys.speedIncrement)
         defaults.set(manualScrollAmount, forKey: Keys.manualScrollAmount)
+        defaults.set(opacity, forKey: Keys.opacity)
+        defaults.set(speechLocale, forKey: Keys.speechLocale)
     }
 
     // MARK: Connector for display refresh
@@ -527,6 +659,57 @@ enum PrompterHorizontalAlignment: String, CaseIterable {
         case .left: return "arrow.left.line"
         case .center: return "arrow.left.right"
         case .right: return "arrow.right.line"
+        }
+    }
+}
+
+// MARK: - PrompterTextAlignment Enum
+enum PrompterTextAlignment: String, CaseIterable {
+    case left = "left"
+    case center = "center"
+    case right = "right"
+
+    var displayName: LocalizedStringKey {
+        switch self {
+        case .left: return "Left"
+        case .center: return "Center"
+        case .right: return "Right"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .left: return "text.alignleft"
+        case .center: return "text.aligncenter"
+        case .right: return "text.alignright"
+        }
+    }
+
+    var swiftUIAlignment: TextAlignment {
+        switch self {
+        case .left: return .leading
+        case .center: return .center
+        case .right: return .trailing
+        }
+    }
+
+    var frameAlignment: Alignment {
+        switch self {
+        case .left: return .leading
+        case .center: return .center
+        case .right: return .trailing
+        }
+    }
+}
+
+extension Font.Design {
+    var displayLocalizedName: LocalizedStringKey {
+        switch self {
+        case .default: return "Default"
+        case .serif: return "Serif"
+        case .rounded: return "Rounded"
+        case .monospaced: return "Monospaced"
+        @unknown default: return "Default"
         }
     }
 }

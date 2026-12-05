@@ -1,11 +1,33 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ScriptTabView: View {
     @ObservedObject var viewModel: PrompterViewModel
     @FocusState private var isTextEditorFocused: Bool
 
+
     var body: some View {
         VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button {
+                    viewModel.chooseAndImportPresentation()
+                } label: {
+                    Label("Importar apresentação…", systemImage: "square.and.arrow.down")
+                }
+                .disabled(viewModel.isImporting)
+                .help("PPTX (notas do orador ou texto do slide), PDF (texto por página), TXT ou MD")
+
+                if viewModel.isImporting { ProgressView().controlSize(.small) }
+
+                Text(viewModel.importStatus)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+
             ZStack(alignment: .topLeading) {
                 // Background
                 RoundedRectangle(cornerRadius: 8)
@@ -38,7 +60,7 @@ struct ScriptTabView: View {
                 .padding(.vertical, 8)
             }
             .padding(.horizontal, 16)
-            .padding(.top, 16)
+            .padding(.top, 10)
             .padding(.bottom, 16)
             .frame(maxHeight: .infinity)
         }

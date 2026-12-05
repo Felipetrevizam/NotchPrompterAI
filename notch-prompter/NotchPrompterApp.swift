@@ -17,16 +17,16 @@ struct NotchPrompterApp: App {
         }
 
         MenuBarExtra {
-            MenuContent(viewModel: appDelegate.viewModel)
+            MenuContent(viewModel: appDelegate.viewModel, meeting: appDelegate.viewModel.meeting)
         } label: {
-            let image: NSImage = {
-                $0.size.height = 12
-                $0.size.width = 12
-                return $0
-            }(NSImage(named: "MenuBarIcon")!)
-
-            Image(nsImage: image)
-                .renderingMode(.template)
+            // O asset do Xcode não existe no build via SwiftPM/swiftc: usa SF Symbol como reserva.
+            if let image = NSImage(named: "MenuBarIcon") {
+                let _ = { image.size = NSSize(width: 12, height: 12) }()
+                Image(nsImage: image)
+                    .renderingMode(.template)
+            } else {
+                Image(systemName: "text.viewfinder")
+            }
         }
         .menuBarExtraStyle(.menu)
     }
@@ -35,15 +35,39 @@ struct NotchPrompterApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let viewModel = PrompterViewModel()
     private var prompterWindow: PrompterWindow!
+    private var toolbarWindow: ToolbarWindow!
+    private var controlServer: ControlServer!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         prompterWindow = PrompterWindow(viewModel: viewModel)
+        toolbarWindow = ToolbarWindow(viewModel: viewModel) { [weak self] in
+            self?.prompterWindow.restingFrame ?? .zero
+        }
+        controlServer = ControlServer(viewModel: viewModel)
+        controlServer.start()
         NSApp.setActivationPolicy(.accessory)
+
+        // Diagnóstico: `--install-mcp` faz o mesmo que o botão "Instalar no Claude" e grava o relatório no log.
+        if ProcessInfo.processInfo.arguments.contains("--install-mcp") {
+            DispatchQueue.global().async {
+                let report = MCPInstaller.install()
+                let status = MCPInstaller.status()
+                let text = "[install-mcp]\n\(report)\n\(status.desktop)\n\(status.code)\n"
+                let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent("NotchPrompter/diagnostic.log")
+                try? text.write(to: url, atomically: true, encoding: .utf8)
+            }
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        controlServer?.stop()
     }
 }
 
 struct MenuContent: View {
     @ObservedObject var viewModel: PrompterViewModel
+    @ObservedObject var meeting: MeetingAssistant
 
 
 
@@ -58,12 +82,34 @@ struct MenuContent: View {
 
         Divider()
 
-        Button("Play") {
-               viewModel.play()
+        Button(viewModel.isPlaying ? "Pausar" : "Rolar") {
+            viewModel.togglePlayPause()
+        }
+        .disabled(viewModel.voiceActivation || viewModel.followSpeech)
+        .keyboardShortcut("p", modifiers: [.command, .option])
+
+        Button("Slide anterior") { _ = viewModel.goToPreviousSlide() }
+        Button("Próximo slide") { _ = viewModel.goToNextSlide() }
+
+        Toggle("Seguir minha fala", isOn: $viewModel.followSpeech)
+
+        Toggle("Sincronizar com o slide (PowerPoint/Keynote)", isOn: $viewModel.slideSyncEnabled)
+
+        Toggle("Barra de ferramentas", isOn: $viewModel.showToolbar)
+
+        Button("Importar apresentação…") {
+            viewModel.chooseAndImportPresentation()
         }
 
-        .disabled(viewModel.voiceActivation)
-        .keyboardShortcut("p", modifiers: [.command, .option])
+        Divider()
+
+        Button(meeting.isListening ? "Parar de ouvir a reunião" : "Ouvir a reunião") {
+            meeting.toggleListening()
+        }
+
+        Button("Responder a última fala") {
+            meeting.answerLastUtterance()
+        }
 
         Button {
             viewModel.reset()

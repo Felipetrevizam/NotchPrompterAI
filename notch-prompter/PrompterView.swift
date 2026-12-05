@@ -162,7 +162,7 @@ struct PrompterContentView: View {
 
     var body: some View {
         ZStack {
-            viewModel.prompterTheme.backgroundColor
+            viewModel.prompterTheme.backgroundColor.opacity(viewModel.opacity)
             GeometryReader { geo in
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
@@ -176,6 +176,10 @@ struct PrompterContentView: View {
                 .onChange(of: viewModel.text) { _, _ in
                     viewModel.offset = 0
                 }
+                .onChange(of: contentHeight) { _, newHeight in
+                    viewModel.contentHeight = newHeight
+                }
+                .onAppear { viewModel.contentHeight = contentHeight }
             }
 
             // Fade overlays
@@ -215,14 +219,20 @@ struct PrompterContentView: View {
                 }
             }
 
+            // Resposta do Claude durante a reunião
+            AnswerBandView(meeting: viewModel.meeting,
+                           theme: viewModel.prompterTheme,
+                           fontSize: viewModel.fontSize,
+                           maxHeight: viewModel.prompterHeight * 0.55)
+
             // Hover controls overlay
-            if showControls {
+            if showControls && viewModel.showHoverControls {
                 VStack {
                     Spacer()
 
                     HStack(spacing: 8) {
                         // Play
-                        if viewModel.voiceActivation {
+                        if viewModel.voiceActivation || viewModel.followSpeech {
                             Button(action: {
                                 openSettingsWindow() // TODO: open voice settings
                             }) {
@@ -333,7 +343,7 @@ struct PrompterContentView: View {
     }
 
     private var textBlock: some View {
-        let base = viewModel.text.isEmpty ? "Put some text in Settings..." : viewModel.text
+        let base = viewModel.scriptBaseText
         let text = "\n" + base + "\n\n[the end]"
 
         return Text(attributedText(from: text))
@@ -374,7 +384,75 @@ struct PrompterContentView: View {
             }
         }
 
+        // Seguir a fala: palavras já lidas ficam esmaecidas.
+        let readCount = viewModel.readCharacterCount
+        if readCount > 0 {
+            let end = min(readCount + 1, attributedString.characters.count) // +1 pelo "\n" inicial
+            let endIndex = attributedString.characters.index(attributedString.startIndex, offsetBy: end)
+            attributedString[attributedString.startIndex..<endIndex].foregroundColor = defaultColor.opacity(0.3)
+        }
+
         return attributedString
+    }
+}
+
+// MARK: - Faixa de resposta (reunião)
+struct AnswerBandView: View {
+    @ObservedObject var meeting: MeetingAssistant
+    let theme: PrompterTheme
+    let fontSize: Double
+    let maxHeight: CGFloat
+
+    var body: some View {
+        if meeting.showAnswerInPrompter, let answer = meeting.currentAnswer {
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: answer.isStreaming ? "ellipsis.bubble.fill" : "sparkles")
+                            .font(.system(size: max(9, fontSize * 0.75)))
+                        Text(answer.question)
+                            .font(.system(size: max(9, fontSize * 0.75), weight: .semibold))
+                            .lineLimit(2)
+                        Spacer(minLength: 0)
+                        Button {
+                            meeting.dismissCurrentAnswer()
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: max(10, fontSize * 0.8)))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Fechar resposta")
+                    }
+                    .opacity(0.75)
+
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let warning = answer.warning {
+                                Text(warning)
+                                    .font(.system(size: max(9, fontSize * 0.8), weight: .medium))
+                                    .foregroundColor(.orange)
+                            }
+                            Text(answer.text.isEmpty && answer.isStreaming ? "Pensando…" : answer.text)
+                                .font(.system(size: max(10, fontSize * 0.95)))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .foregroundColor(theme.textColor)
+                .padding(8)
+                .frame(maxWidth: .infinity, maxHeight: maxHeight, alignment: .topLeading)
+                .background(
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(Color.accentColor.opacity(theme == .dark ? 0.28 : 0.18))
+                        .background(RoundedRectangle(cornerRadius: 10).fill(theme.backgroundColor.opacity(0.92)))
+                )
+                .padding(.horizontal, 6)
+                .padding(.bottom, 6)
+            }
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
     }
 }
 

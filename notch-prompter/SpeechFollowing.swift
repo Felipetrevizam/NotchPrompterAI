@@ -1,0 +1,216 @@
+import Foundation
+import Combine
+import SwiftUI
+import PrompterCore
+
+/// "Seguir minha fala": o microfone é transcrito e o alinhador move o prompter
+/// para a frase que está sendo lida.
+extension PrompterViewModel {
+
+    func setUpSpeechFollowing() {
+        rebuildAligner()
+
+        $speechLocale.removeDuplicates().dropFirst()
+            .sink { [weak self] _ in self?.followIssue = nil }
+            .store(in: &cancellablesForFollowing)
+
+        $text
+            .removeDuplicates()
+            .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
+            .sink { [weak self] _ in self?.rebuildAligner() }
+            .store(in: &cancellablesForFollowing)
+
+        $followSpeech
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] enabled in
+                guard let self else { return }
+                enabled ? self.startFollowing() : self.stopFollowing()
+            }
+            .store(in: &cancellablesForFollowing)
+
+        micTranscriber.onPartial = { [weak self] text in self?.handleSpokenPartial(text) }
+        micTranscriber.onFinal = { [weak self] text in
+            guard let self else { return }
+            self.carryWords = Array((self.carryWords + TextNormalizer.words(text)).suffix(self.aligner.tailLength))
+            self.meeting.addTranscriptLine(text, speaker: .me)
+        }
+        micTranscriber.onError = { [weak self] message in self?.followStatus = message }
+        micSource.onLevel = { [weak self] level in self?.micLevel = level }
+        micTranscriber.onStopped = { [weak self] issue in
+            guard let self else { return }
+            self.followIssue = issue
+            self.followSpeech = false
+        }
+
+        // Diagnóstico: `--follow` liga "Seguir minha fala" na abertura.
+        if ProcessInfo.processInfo.arguments.contains("--follow") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.followSpeech = true }
+        }
+
+        // Teste sem microfone: `--simulate-speech "frase lida"` alimenta o alinhador como se fosse fala.
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "--simulate-speech"), i + 1 < args.count {
+            let phrase = args[i + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self else { return }
+                self.simulateSpeech(phrase)
+                NSLog("[simulate-speech] posição=%d/%d caracteres=%d offset=%.1f altura=%.1f",
+                      self.aligner.position, self.aligner.wordCount, self.readCharacterCount,
+                      Double(self.offset), Double(self.contentHeight))
+            }
+        }
+    }
+
+    /// Simula uma fala (para testar o alinhamento sem microfone).
+    /// A frase vai duas vezes, como as parciais repetidas da fala real, para confirmar saltos longos.
+    func simulateSpeech(_ phrase: String) {
+        handleSpokenPartial(phrase)
+        handleSpokenPartial(phrase)
+    }
+
+    /// Texto efetivamente usado pelo alinhador e pelo prompter.
+    var scriptBaseText: String {
+        text.isEmpty ? "Put some text in Settings..." : text
+    }
+
+    func rebuildAligner() {
+        aligner = SpeechAligner(script: scriptBaseText)
+        carryWords = []
+        readCharacterCount = 0
+        wordsSinceAdvance = 0
+    }
+
+    func resetSpeechPosition() {
+        aligner.reset()
+        carryWords = []
+        readCharacterCount = 0
+        wordsSinceAdvance = 0
+    }
+
+    private func startFollowing() {
+        // Seguir a fala substitui a rolagem por tempo e a ativação por voz.
+        pause()
+        voiceActivation = false
+        followIssue = nil
+        lastHeard = ""
+        wordsSinceAdvance = 0
+        followStatus = "Pedindo permissões…"
+
+        MicrophoneSource.requestAccess { [weak self] micGranted in
+            guard let self, self.followSpeech else { return }
+            guard micGranted else {
+                self.followIssue = .micDenied
+                self.followSpeech = false
+                return
+            }
+            LiveTranscriber.requestAuthorization { speechGranted in
+                guard self.followSpeech else { return }
+                guard speechGranted else {
+                    self.followIssue = .speechDenied
+                    self.followSpeech = false
+                    return
+                }
+                guard self.micTranscriber.start(localeIdentifier: self.speechLocale) else {
+                    self.followIssue = .localeUnavailable(self.speechLocale)
+                    self.followSpeech = false
+                    return
+                }
+                do {
+                    try self.micSource.start(feeding: self.micTranscriber)
+                    self.followStatus = self.micTranscriber.isOnDevice
+                        ? "Ouvindo (\(self.speechLocale), no próprio Mac)"
+                        : "Ouvindo (\(self.speechLocale), via servidor da Apple)"
+                } catch {
+                    self.micTranscriber.stop()
+                    self.followIssue = .noMicrophone
+                    self.followSpeech = false
+                    NSLog("[follow] erro ao abrir o microfone: %@", error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func stopFollowing() {
+        micLevel = 0
+        micSource.stop()
+        micTranscriber.stop()
+        followStatus = ""
+    }
+
+    /// Reinicia a escuta (por exemplo, depois de trocar o idioma).
+    func restartFollowingIfNeeded() {
+        guard followSpeech else { return }
+        stopFollowing()
+        startFollowing()
+    }
+
+    private func handleSpokenPartial(_ partial: String) {
+        let newWords = TextNormalizer.words(partial)
+        lastHeard = partial.split(separator: " ").suffix(8).joined(separator: " ")
+        let spoken = carryWords + newWords
+        guard aligner.ingest(spokenWords: spoken) else {
+            wordsSinceAdvance += 1
+            return
+        }
+        wordsSinceAdvance = 0
+        readCharacterCount = aligner.characterOffset(forPosition: aligner.position)
+        scrollToReadPosition()
+    }
+
+    /// Converte a posição em caracteres num offset: fração de caracteres × altura do conteúdo,
+    /// deixando a linha atual no terço superior da janela.
+    func scrollToReadPosition() {
+        scroll(toCharacter: readCharacterCount)
+    }
+
+    // O prompter mostra "\n" + texto + "\n\n[the end]" com 32 pt de margem no topo.
+    private var displayedCharacterCount: Double { Double(scriptBaseText.count + 1 + 12) }
+    private var scrollTopPadding: CGFloat { 32 }
+
+    /// Rola para que o caractere `position` fique no terço superior da janela.
+    func scroll(toCharacter position: Int) {
+        guard contentHeight > 0 else { return }
+        let fraction = Double(position + 1) / max(displayedCharacterCount, 1)
+        let textHeight = max(contentHeight - scrollTopPadding, 0)
+        let lineY = scrollTopPadding + CGFloat(fraction) * textHeight
+        let target = min(max(lineY - prompterHeight / 3, 0), contentHeight)
+        withAnimation(.easeInOut(duration: 0.45)) {
+            offset = target
+        }
+    }
+
+    /// Caractere do roteiro que está no terço superior da janela agora (inverso de `scroll(toCharacter:)`).
+    var characterAtReadingLine: Int {
+        if followSpeech, readCharacterCount > 0 { return readCharacterCount }
+        guard contentHeight > 0 else { return 0 }
+        let textHeight = max(contentHeight - scrollTopPadding, 1)
+        let lineY = offset + prompterHeight / 3
+        let fraction = Double((lineY - scrollTopPadding) / textHeight)
+        return max(0, Int(fraction * displayedCharacterCount) - 1)
+    }
+
+    /// Vai para um caractere do roteiro e, se estiver seguindo a fala, move o alinhador junto.
+    func jump(toCharacter position: Int) {
+        if followSpeech {
+            let word = aligner.tokens.firstIndex { $0.characterOffset >= position } ?? aligner.wordCount
+            aligner.reset(to: word)
+            carryWords = []
+            wordsSinceAdvance = 0
+            readCharacterCount = word > 0 ? aligner.characterOffset(forPosition: word) : 0
+        }
+        scroll(toCharacter: position)
+    }
+
+    func goToNextSlide() -> Int? {
+        guard let marker = ScriptMarkers.next(after: characterAtReadingLine, in: scriptBaseText) else { return nil }
+        jump(toCharacter: marker.offset)
+        return marker.number
+    }
+
+    func goToPreviousSlide() -> Int? {
+        guard let marker = ScriptMarkers.previous(before: characterAtReadingLine, in: scriptBaseText) else { return nil }
+        jump(toCharacter: marker.offset)
+        return marker.number
+    }
+}
