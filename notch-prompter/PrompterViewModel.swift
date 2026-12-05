@@ -70,6 +70,13 @@ final class PrompterViewModel: ObservableObject {
     @Published var showToolbar: Bool = UserDefaults.standard.object(forKey: "PrompterShowToolbar") as? Bool ?? true
     /// Nível do microfone (0…1) enquanto "Seguir minha fala" está ligado.
     @Published var micLevel: Float = 0
+    /// Sincronizar com o slide aberto no PowerPoint/Keynote.
+    @Published var slideSyncEnabled: Bool = UserDefaults.standard.object(forKey: "PrompterSlideSync") as? Bool ?? false
+    /// Última leitura ("PowerPoint · slide 4/12").
+    @Published var slideReading: SlideSync.Reading?
+    /// Aviso da sincronização (permissão, contagem diferente, nenhuma apresentação aberta).
+    @Published var slideSyncWarning: String = ""
+    let slideSync = SlideSyncController()
     private var saveScheduled = false
     @Published var importStatus: String = ""
     @Published var isImporting = false
@@ -173,6 +180,14 @@ final class PrompterViewModel: ObservableObject {
         setUpSpeechFollowing()
 
         $scriptTitle.dropFirst().sink { UserDefaults.standard.set($0, forKey: "PrompterScriptTitle") }.store(in: &cancellables)
+        // Roteiro novo: a próxima leitura do slide salta de novo, mesmo sem o slide mudar.
+        $text.removeDuplicates().dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.slideReading = nil }
+        }.store(in: &cancellables)
+        $slideSyncEnabled.removeDuplicates().sink { [weak self] enabled in
+            UserDefaults.standard.set(enabled, forKey: "PrompterSlideSync")
+            DispatchQueue.main.async { self?.updateSlideSync() }
+        }.store(in: &cancellables)
         $showToolbar.dropFirst().sink { UserDefaults.standard.set($0, forKey: "PrompterShowToolbar") }.store(in: &cancellables)
 
         $enableGlobalKeyboardShortcuts

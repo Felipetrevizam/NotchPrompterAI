@@ -94,6 +94,17 @@ Diagnóstico sem interface: `~/Applications/NotchPrompter.app/Contents/MacOS/Not
 
 Uma barra compacta aparece logo abaixo do prompter (também oculta em gravações e compartilhamentos de tela). Arraste pela alça à esquerda; duplo clique na alça a devolve para baixo do prompter. Botões: mostrar/esconder o prompter, voltar ao início, slide anterior/próximo (pula para os cabeçalhos `[Slide N]`), rolar/pausar, **Seguir minha fala** (com indicador de nível do microfone), **Ouvir a reunião**, **Responder a última fala**, campo de pergunta rápida, fonte A−/A+, importar apresentação, Ajustes e ocultar a barra. A bolinha de status fica verde ouvindo, azul enquanto o Claude responde e laranja com erro (passe o mouse para ver o motivo). O menu da barra de menus tem os mesmos itens principais e a opção **Barra de ferramentas** para mostrá-la de novo.
 
+### Sincronizar com o slide (PowerPoint e Keynote)
+
+Com **Sincronizar com o slide** ligado (botão de slides na barra de ferramentas, ou no menu da barra de menus), o app lê uma vez por segundo, por AppleScript, o slide aberto no PowerPoint ou no Keynote. Vale tanto para a apresentação em andamento quanto para a janela de edição, e a apresentação em andamento tem prioridade. O app nunca abre esses programas: só lê quando já estão abertos.
+
+- Quando o slide muda, o prompter salta para o `[Slide N]` correspondente. Com **Seguir minha fala** ligado, a fala continua acompanhando dentro do slide; só a troca de slide reposiciona.
+- A barra mostra a fonte e o slide, por exemplo "PowerPoint · slide 4/12".
+- Se o número de slides da apresentação não for igual ao número de `[Slide N]` do roteiro, o app avisa em vez de saltar para o lugar errado. Importe a mesma apresentação para o roteiro bater.
+- Na primeira vez, o macOS pede permissão para o NotchPrompter controlar o PowerPoint ou o Keynote. Se você negar, a barra fica laranja; clique no botão para abrir Ajustes do Sistema → Privacidade e Segurança → Automação.
+- PDF: o Preview e o Acrobat não informam a página atual de forma confiável sem ler a tela, então não há sincronização para PDF. Para sincronizar, abra o PDF no Keynote ou no PowerPoint.
+- O `get_status` do MCP mostra o slide lido, e `prompter_control` aceita `slide_sync_on` e `slide_sync_off`.
+
 ### Preparar a reunião por um chat do Claude (MCP)
 
 O app traz um servidor MCP (`NotchPrompter.app/Contents/MacOS/notchprompter-mcp`). Na aba *Reunião*, **Instalar no Claude** registra esse servidor:
@@ -113,7 +124,7 @@ Em qualquer chat, peça, por exemplo: *"prepare o teleprompter para a reunião d
 | `add_knowledge_note(title, text)` | nota extra na base |
 | `add_expected_qa(question, answer)` | pergunta prevista com resposta preparada; o Claude da reunião usa primeiro |
 | `clear_meeting_prep(include_context?)` | apaga notas e perguntas previstas (e o contexto, se pedido) |
-| `prompter_control(action)` | play, pause, reset, show, hide, next_slide, previous_slide, toggle_toolbar |
+| `prompter_control(action)` | play, pause, reset, show, hide, next_slide, previous_slide, toggle_toolbar, slide_sync_on, slide_sync_off |
 
 Funciona no app Claude (Desktop) e no Claude Code. O claude.ai no navegador não acessa servidores locais. As entradas são validadas e limitadas (por exemplo, 300 mil caracteres por roteiro ou contexto).
 

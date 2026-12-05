@@ -13,7 +13,7 @@ public enum ControlTools {
     public static let maxQA = 200
 
     public static let controlActions = ["play", "pause", "reset", "show", "hide", "next_slide", "previous_slide",
-                                        "toggle_toolbar"]
+                                        "toggle_toolbar", "slide_sync_on", "slide_sync_off"]
 
     private static func schema(_ properties: [String: [String: Any]], required: [String] = []) -> [String: Any] {
         ["type": "object", "properties": properties, "required": required, "additionalProperties": false]
@@ -79,7 +79,7 @@ public enum ControlTools {
         ],
         [
             "name": "prompter_control",
-            "description": "Controla o teleprompter: play (rolar), pause, reset (voltar ao início), show/hide (mostrar ou esconder), next_slide/previous_slide (ir ao próximo [Slide N] ou ao anterior), toggle_toolbar (mostrar ou esconder a barra de ferramentas).",
+            "description": "Controla o teleprompter: play (rolar), pause, reset (voltar ao início), show/hide (mostrar ou esconder), next_slide/previous_slide (ir ao próximo [Slide N] ou ao anterior), toggle_toolbar (mostrar ou esconder a barra de ferramentas), slide_sync_on/slide_sync_off (seguir ou não o slide aberto no PowerPoint/Keynote).",
             "inputSchema": schema(["action": ["type": "string", "enum": controlActions, "description": "Ação a executar."]],
                                   required: ["action"])
         ]
