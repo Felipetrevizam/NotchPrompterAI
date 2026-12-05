@@ -25,9 +25,12 @@ MIN_MACOS="14.0"
 
 mkdir -p "$OUT_DIR" "$APP_DIR"
 BINARY=""
+MCP_BINARY=""
 
 if [[ "${FORCE_SWIFTC:-0}" != "1" ]] && swift build -c "$CONFIG" --product "$APP_NAME" 2>"$OUT_DIR/swiftpm.log"; then
+    swift build -c "$CONFIG" --product notchprompter-mcp 2>>"$OUT_DIR/swiftpm.log"
     BINARY="$(swift build -c "$CONFIG" --show-bin-path)/$APP_NAME"
+    MCP_BINARY="$(swift build -c "$CONFIG" --show-bin-path)/notchprompter-mcp"
     echo "==> Compilado com SwiftPM"
 else
     echo "==> SwiftPM indisponível ou falhou (veja build/swiftpm.log); compilando com swiftc"
@@ -56,12 +59,18 @@ else
         -module-name "$APP_NAME" -I "$MODS" -L "$LIBS" -lHotKey -lPrompterCore \
         -o "$OUT_DIR/swiftc/$APP_NAME" "$ROOT"/notch-prompter/*.swift
     BINARY="$OUT_DIR/swiftc/$APP_NAME"
+    swiftc $OPT -target "$TARGET" -swift-version 5 \
+        -module-name notchprompter_mcp -I "$MODS" -L "$LIBS" -lPrompterCore \
+        -o "$OUT_DIR/swiftc/notchprompter-mcp" "$ROOT"/notchprompter-mcp/main.swift
+    MCP_BINARY="$OUT_DIR/swiftc/notchprompter-mcp"
 fi
 
 echo "==> Montando $APP"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BINARY" "$APP/Contents/MacOS/$APP_NAME"
+# Servidor MCP (stdio) usado pelo app Claude e pelo Claude Code.
+cp "$MCP_BINARY" "$APP/Contents/MacOS/notchprompter-mcp"
 
 # Ícone do app a partir do AppIcon.appiconset (se iconutil existir).
 ICONSET_SRC="$ROOT/notch-prompter/Assets.xcassets/AppIcon.appiconset"

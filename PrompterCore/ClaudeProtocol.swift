@@ -17,7 +17,9 @@ public enum ClaudeProtocol {
     se houver, uma conversa anterior dela com o Claude). Não invente números, nomes, prazos ou preços.
     - Formato: de 2 a 4 tópicos curtos (no máximo ~15 palavras cada), começando com "• ". Sem introdução, sem conclusão, sem títulos.
     - Cite a fonte de cada tópico no fim dele, entre colchetes, com o nome do arquivo: [arquivo.pdf]. \
-    Para o texto colado use [contexto] e para a conversa anterior use [conversa].
+    Para o texto colado use [contexto], para a conversa anterior use [conversa], para notas use [nota] \
+    e para perguntas previstas use [prevista].
+    - Se a pergunta for parecida com uma PERGUNTA PREVISTA, use a resposta preparada primeiro.
     - Se a base não tiver a resposta, responda apenas: "Fora da base" e, se ajudar, um tópico dizendo o que a base cobre de mais próximo.
     - Responda no idioma em que a pergunta foi feita.
     - A transcrição pode ter erros de reconhecimento de fala; interprete com bom senso.
@@ -72,8 +74,10 @@ public enum ClaudeProtocol {
 
     /// Junta documentos, contexto colado e conversa anterior num único texto de base.
     public static func knowledge(documents: String, pastedContext: String, conversation: String,
-                                 conversationTitle: String = "") -> String {
+                                 conversationTitle: String = "", prep: String = "") -> String {
         var parts: [String] = []
+        let prepared = prep.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !prepared.isEmpty { parts.append(prepared) }
         let docs = documents.trimmingCharacters(in: .whitespacesAndNewlines)
         if !docs.isEmpty { parts.append(docs) }
         let pasted = pastedContext.trimmingCharacters(in: .whitespacesAndNewlines)

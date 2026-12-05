@@ -203,6 +203,10 @@ struct MeetingTabView: View {
                 Divider()
 
                 ContextSection(meeting: meeting)
+
+                Divider()
+
+                MCPSection()
             }
             .padding(16)
         }
@@ -259,7 +263,7 @@ private struct ContextSection: View {
             Text("Colar contexto")
                 .font(.system(size: 13, weight: .medium))
                 .padding(.top, 4)
-            Text("Conversas do claude.ai (site ou app) não ficam salvas neste Mac e não há como lê-las direto: copie o trecho que importa e cole aqui, ou importe um .md/.txt. O texto fica salvo só neste Mac e vai junto com a base de conhecimento.")
+            Text("As conversas do chat do Claude (app Claude ou claude.ai) ficam na nuvem; o Mac guarda só um cache interno, sem formato legível. Para trazê-las, use o MCP abaixo: num chat do app Claude, peça \"envie o contexto desta conversa para o teleprompter\". Ou copie o trecho que importa e cole aqui, ou importe um .md/.txt. O texto fica salvo só neste Mac e vai junto com a base de conhecimento.")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -277,6 +281,59 @@ private struct ContextSection: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
             }
+        }
+    }
+}
+
+// MARK: - MCP: preparar a reunião a partir de um chat do Claude
+private struct MCPSection: View {
+    @State private var status: MCPInstaller.Status?
+    @State private var report = ""
+    @State private var working = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Preparar pelo chat do Claude (MCP)")
+                .font(.system(size: 13, weight: .medium))
+            Text("Instala o NotchPrompter como ferramenta no app Claude (Desktop) e no Claude Code. Aí, em qualquer chat, você pode pedir: \"prepare o teleprompter para a reunião de amanhã com este roteiro e o contexto desta conversa\". O chat define o roteiro, envia o contexto, notas e perguntas previstas e controla o prompter. O claude.ai no navegador não acessa ferramentas locais.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button(working ? "Instalando…" : "Instalar no Claude") {
+                    working = true
+                    Task.detached {
+                        let text = MCPInstaller.install()
+                        let newStatus = MCPInstaller.status()
+                        await MainActor.run {
+                            report = text
+                            status = newStatus
+                            working = false
+                        }
+                    }
+                }
+                .disabled(working)
+                if working { ProgressView().controlSize(.small) }
+                Spacer()
+            }
+            if let status {
+                Label(status.desktop, systemImage: status.desktopOK ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 11))
+                    .foregroundStyle(status.desktopOK ? Color.green : Color.secondary)
+                Label(status.code, systemImage: status.codeOK ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 11))
+                    .foregroundStyle(status.codeOK ? Color.green : Color.secondary)
+            }
+            if !report.isEmpty {
+                Text(report)
+                    .font(.system(size: 11))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .task {
+            let current = await Task.detached { MCPInstaller.status() }.value
+            status = current
         }
     }
 }

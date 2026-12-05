@@ -69,6 +69,8 @@ final class MeetingAssistant: ObservableObject {
     @Published private(set) var contextSessionSummary = ""
     /// Texto colado pela pessoa (ex.: trechos de uma conversa do claude.ai). Salvo só neste Mac.
     @Published var pastedContext = ""
+    /// Notas e perguntas previstas (vindas do MCP). Salvas só neste Mac.
+    @Published private(set) var prep = MeetingPrep()
 
     private(set) var knowledgeBaseText = ""
     private var conversationText = ""
@@ -77,7 +79,8 @@ final class MeetingAssistant: ObservableObject {
     /// Documentos + texto colado + conversa escolhida: tudo o que vai como base para o Claude.
     var combinedKnowledge: String {
         ClaudeProtocol.knowledge(documents: knowledgeBaseText, pastedContext: pastedContext,
-                                 conversation: conversationText, conversationTitle: conversationTitle)
+                                 conversation: conversationText, conversationTitle: conversationTitle,
+                                 prep: prep.knowledgeText)
     }
 
     // MARK: Internos
@@ -100,6 +103,10 @@ final class MeetingAssistant: ObservableObject {
         static let autoAnswer = "MeetingAutoAnswer"
         static let showInPrompter = "MeetingShowAnswerInPrompter"
         static let contextSession = "MeetingContextSession"
+    }
+
+    private static var prepFile: URL {
+        pastedContextFile.deletingLastPathComponent().appendingPathComponent("preparacao.json")
     }
 
     /// Arquivo local do texto colado (fora do repositório e do iCloud).
@@ -129,6 +136,10 @@ final class MeetingAssistant: ObservableObject {
         $showAnswerInPrompter.dropFirst().sink { defaults.set($0, forKey: Keys.showInPrompter) }.store(in: &cancellables)
 
         pastedContext = (try? String(contentsOf: Self.pastedContextFile, encoding: .utf8)) ?? ""
+        if let data = try? Data(contentsOf: Self.prepFile),
+           let saved = try? JSONDecoder().decode(MeetingPrep.self, from: data) {
+            prep = saved
+        }
         $pastedContext.dropFirst()
             .debounce(for: .seconds(1.5), scheduler: DispatchQueue.main)
             .removeDuplicates()
@@ -425,6 +436,48 @@ final class MeetingAssistant: ObservableObject {
 
     // MARK: Base de conhecimento
 
+    /// Usa uma pasta como base de conhecimento (também pelo MCP).
+    func setKnowledgeFolder(_ url: URL) {
+        UserDefaults.standard.set(url.path, forKey: Keys.folder)
+        loadKnowledge(from: url, warm: true)
+    }
+
+    // MARK: Preparação (MCP)
+
+    /// Acrescenta ou substitui o contexto da reunião (o campo "Colar contexto").
+    func setContext(_ text: String, title: String?, replace: Bool) {
+        let block = title.map { "## \($0)\n\n\(text)" } ?? text
+        let current = replace ? "" : pastedContext.trimmingCharacters(in: .whitespacesAndNewlines)
+        let combined = [current, block].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        pastedContext = String(combined.suffix(ControlTools.maxContextCharacters))
+    }
+
+    func addNote(title: String, text: String) {
+        prep.add(note: .init(title: title, text: text))
+        savePrep()
+    }
+
+    func addExpectedQA(question: String, answer: String) {
+        prep.add(qa: .init(question: question, answer: answer))
+        savePrep()
+    }
+
+    func clearPrep(includeContext: Bool) {
+        prep = MeetingPrep()
+        if includeContext { pastedContext = "" }
+        savePrep()
+    }
+
+    private func savePrep() {
+        if let data = try? JSONEncoder().encode(prep) {
+            try? data.write(to: Self.prepFile, options: .atomic)
+        }
+        warmCache()
+    }
+
+    /// Há uma resposta chegando agora.
+    var isAnswering: Bool { currentAnswer?.isStreaming == true || answers.first?.isStreaming == true }
+
     func chooseKnowledgeFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -434,8 +487,7 @@ final class MeetingAssistant: ObservableObject {
         panel.message = "Escolha a pasta com os documentos da reunião (.txt .md .csv .pdf .docx .pptx)"
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        UserDefaults.standard.set(url.path, forKey: Keys.folder)
-        loadKnowledge(from: url, warm: true)
+        setKnowledgeFolder(url)
     }
 
     func reloadKnowledge() {

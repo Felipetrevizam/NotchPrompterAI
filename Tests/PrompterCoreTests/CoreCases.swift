@@ -51,7 +51,12 @@ enum CoreCases {
         ("corpo da requisição do Claude", requestBody),
         ("seletor de modelos", modelPicker),
         ("conversas do Claude Code: leitura das linhas", sessionParsing),
-        ("conversas do Claude Code: lista e contexto", sessionList)
+        ("conversas do Claude Code: lista e contexto", sessionList),
+        ("MCP: initialize, tools/list e tools/call", mcpCore),
+        ("ferramentas: validação de entradas", toolValidation),
+        ("preparação: notas e perguntas previstas", meetingPrep),
+        ("marcadores [Slide N]", slideMarkers),
+        ("socket local: ida e volta", localSocketRoundTrip)
     ]
 
     static func normalization() throws {
@@ -333,6 +338,120 @@ enum CoreCases {
         try check(kb.hasPrefix("### Fonte: a.md") && kb.contains("### Fonte: contexto") && kb.contains("conversa anterior \"T\""),
                   "base com contexto e conversa")
         try checkEqual(ClaudeProtocol.knowledge(documents: "", pastedContext: " ", conversation: ""), "")
+    }
+
+    static func mcpCore() throws {
+        var calls: [(String, [String: Any])] = []
+        let core = MCPServerCore(version: "1.0") { name, args in
+            calls.append((name, args))
+            return (name != "get_status", "feito: \(name)")
+        }
+        func send(_ object: [String: Any]) throws -> [String: Any]? {
+            let line = try JSONSerialization.data(withJSONObject: object)
+            guard let out = core.handle(line: line) else { return nil }
+            return try unwrap(JSONSerialization.jsonObject(with: out) as? [String: Any])
+        }
+        let initResult = try unwrap(send(["jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                          "params": ["protocolVersion": "2025-03-26", "capabilities": [:],
+                                                     "clientInfo": ["name": "t", "version": "1"]]])?["result"] as? [String: Any])
+        try checkEqual(initResult["protocolVersion"] as? String, "2025-03-26")
+        try checkEqual((initResult["serverInfo"] as? [String: Any])?["name"] as? String, "notchprompter")
+        try check(try send(["jsonrpc": "2.0", "method": "notifications/initialized"]) == nil, "notificação sem resposta")
+        let tools = try unwrap((try send(["jsonrpc": "2.0", "id": "a", "method": "tools/list"])?["result"] as? [String: Any])?["tools"] as? [[String: Any]])
+        try check(tools.count >= 9, "lista de ferramentas")
+        for tool in tools {
+            try check((tool["description"] as? String ?? "").count > 30, "descrição de \(tool["name"] ?? "")")
+            try checkEqual((tool["inputSchema"] as? [String: Any])?["type"] as? String, "object")
+        }
+        let call = try unwrap(send(["jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                                    "params": ["name": "set_script", "arguments": ["text": "[Slide 1]\nOlá"]]]))
+        let result = try unwrap(call["result"] as? [String: Any])
+        try checkEqual(result["isError"] as? Bool, false)
+        try checkEqual(((result["content"] as? [[String: Any]])?.first)?["text"] as? String, "feito: set_script")
+        try checkEqual(calls.last?.0, "set_script")
+        try checkEqual(calls.last?.1["text"] as? String, "[Slide 1]\nOlá")
+        let status = try unwrap((try send(["jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                                           "params": ["name": "get_status"]])?["result"] as? [String: Any]))
+        try checkEqual(status["isError"] as? Bool, true)
+        let unknown = try unwrap(send(["jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": ["name": "rm_rf"]]))
+        try checkEqual((unknown["error"] as? [String: Any])?["code"] as? Int, -32602)
+        try checkEqual(calls.count, 2) // a ferramenta desconhecida não chega ao app
+        let missing = try unwrap(send(["jsonrpc": "2.0", "id": 6, "method": "resources/list"]))
+        try checkEqual((missing["error"] as? [String: Any])?["code"] as? Int, -32601)
+        let bad = try unwrap(core.handle(line: Data("{oops".utf8)))
+        try check(String(decoding: bad, as: UTF8.self).contains("-32700"), "JSON inválido")
+    }
+
+    static func toolValidation() throws {
+        try checkEqual(try ControlTools.string(["t": "  oi  "], "t", max: 10), "oi")
+        try check((try? ControlTools.string([:], "t", max: 10)) == nil, "obrigatório")
+        try check((try? ControlTools.string(["t": "   "], "t", max: 10)) == nil, "vazio")
+        try check((try? ControlTools.string(["t": 3], "t", max: 10)) == nil, "tipo")
+        try check((try? ControlTools.string(["t": String(repeating: "a", count: 11)], "t", max: 10)) == nil, "limite")
+        try check(try ControlTools.string([:], "t", required: false, max: 10) == nil, "opcional")
+        let dir = FileManager.default.temporaryDirectory
+        try checkEqual(try ControlTools.existingPath(["p": dir.path], "p", directory: true).path, dir.standardizedFileURL.path)
+        try check((try? ControlTools.existingPath(["p": "relativo/x"], "p", directory: true)) == nil, "relativo")
+        try check((try? ControlTools.existingPath(["p": "/nao/existe/x.pptx"], "p", directory: false)) == nil, "inexistente")
+        try check((try? ControlTools.existingPath(["p": dir.path], "p", directory: false)) == nil, "pasta não é arquivo")
+        let file = dir.appendingPathComponent("np-\(UUID().uuidString).exe")
+        try Data("x".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try check((try? ControlTools.existingPath(["p": file.path], "p", directory: false, extensions: ["pptx"])) == nil,
+                  "extensão")
+    }
+
+    static func meetingPrep() throws {
+        var prep = MeetingPrep()
+        try check(prep.isEmpty && prep.knowledgeText.isEmpty, "vazia")
+        prep.add(qa: .init(question: "Qual o preço?", answer: "R$ 10"))
+        prep.add(qa: .init(question: "qual o PREÇO", answer: "R$ 12"))
+        prep.add(note: .init(title: "Cliente", text: "ACME"))
+        prep.add(note: .init(title: "cliente", text: "ACME S.A."))
+        try checkEqual(prep.expectedQA.count, 1)
+        try checkEqual(prep.expectedQA[0].answer, "R$ 12")
+        try checkEqual(prep.notes, [.init(title: "cliente", text: "ACME S.A.")])
+        let text = prep.knowledgeText
+        try check(text.hasPrefix("### Fonte: prevista") && text.contains("P: qual o PREÇO\nR: R$ 12")
+                  && text.contains("### Fonte: nota \"cliente\""), "texto da base")
+        let kb = ClaudeProtocol.knowledge(documents: "DOCS", pastedContext: "", conversation: "", prep: text)
+        try check(kb.hasPrefix("### Fonte: prevista") && kb.hasSuffix("DOCS"), "previstas antes dos documentos")
+        let decoded = try JSONDecoder().decode(MeetingPrep.self, from: JSONEncoder().encode(prep))
+        try checkEqual(decoded, prep)
+    }
+
+    static func slideMarkers() throws {
+        let text = "Intro\n[Slide 1]\nA\n[slide 2 - preço]\nB\n[pausa]\n[Slide 3]\nC"
+        let markers = ScriptMarkers.slideOffsets(in: text)
+        try checkEqual(markers.map(\.number), [1, 2, 3])
+        try checkEqual(markers[0].offset, 6)
+        try checkEqual(ScriptMarkers.next(after: 0, in: text)?.number, 1)
+        try checkEqual(ScriptMarkers.next(after: markers[0].offset, in: text)?.number, 2)
+        try check(ScriptMarkers.next(after: markers[2].offset, in: text) == nil, "sem próximo no fim")
+        try checkEqual(ScriptMarkers.previous(before: markers[2].offset + 3, in: text)?.number, 2)
+        try checkEqual(ScriptMarkers.previous(before: markers[0].offset, in: text)?.number, 1)
+        try check(ScriptMarkers.previous(before: 0, in: text) == nil, "antes do primeiro")
+        try checkEqual(ScriptMarkers.current(at: markers[1].offset + 4, in: text), 2)
+    }
+
+    static func localSocketRoundTrip() throws {
+        let path = "/tmp/np-test-\(getpid()).sock"
+        let server = LocalSocket.Server(path: path) { data in
+            let request = ControlMessage.parseRequest(data)
+            return ControlMessage.response(ok: true, text: "eco \(request?.tool ?? "?") \(request?.arguments["n"] as? Int ?? -1)")
+        }
+        try server.start()
+        defer { server.stop() }
+        var info = stat()
+        try checkEqual(stat(path, &info), 0)
+        try checkEqual(Int(info.st_mode & 0o777), 0o600)
+        let reply = try LocalSocket.send(ControlMessage.request(tool: "get_status", arguments: ["n": 7]), path: path)
+        let parsed = ControlMessage.parseResponse(reply)
+        try check(parsed.ok, "ok")
+        try checkEqual(parsed.text, "eco get_status 7")
+        let big = String(repeating: "x", count: 500_000)
+        let bigReply = try LocalSocket.send(ControlMessage.request(tool: big, arguments: [:]), path: path)
+        try checkEqual(ControlMessage.parseResponse(bigReply).text.count, 500_000 + 7) // "eco " + texto + " -1"
     }
 
     static func unwrap<T>(_ value: T?, file: StaticString = #fileID, line: UInt = #line) throws -> T {
