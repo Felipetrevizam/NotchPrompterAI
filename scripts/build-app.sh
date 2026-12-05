@@ -109,6 +109,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <string>O NotchPrompter usa o microfone para seguir a sua fala no roteiro e para a ativação por voz.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>O NotchPrompter transcreve a sua fala e o áudio da reunião para acompanhar o roteiro e detectar perguntas.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>O NotchPrompter lê o slide atual do PowerPoint ou do Keynote para acompanhar a apresentação no roteiro.</string>
     <key>NSScreenCaptureUsageDescription</key>
     <string>O NotchPrompter captura apenas o áudio do sistema para ouvir os outros participantes da reunião.</string>
 </dict>

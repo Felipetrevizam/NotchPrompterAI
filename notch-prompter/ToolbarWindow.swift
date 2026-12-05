@@ -166,6 +166,10 @@ struct ToolbarView: View {
 
             divider
 
+            SlideSyncButton(viewModel: viewModel)
+
+            divider
+
             Button {
                 viewModel.followSpeech.toggle()
             } label: {
@@ -253,6 +257,53 @@ struct ToolbarView: View {
         guard !text.isEmpty else { return }
         meeting.ask(text)
         question = ""
+    }
+}
+
+/// Liga/desliga a sincronização com o PowerPoint/Keynote e mostra a fonte ("Keynote · slide 4/12").
+private struct SlideSyncButton: View {
+    @ObservedObject var viewModel: PrompterViewModel
+
+    private var color: Color {
+        guard viewModel.slideSyncEnabled else { return .primary }
+        if !viewModel.slideSyncWarning.isEmpty { return .orange }
+        return viewModel.slideReading == nil ? .secondary : .green
+    }
+
+    var body: some View {
+        Button {
+            if viewModel.slideSyncWarning.contains("Automação") {
+                NSWorkspace.shared.open(PrompterViewModel.automationSettingsURL)
+            } else {
+                viewModel.slideSyncEnabled.toggle()
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: viewModel.slideSyncEnabled ? "rectangle.stack.fill.badge.person.crop" : "rectangle.stack")
+                    .font(.system(size: 12, weight: .medium))
+                if viewModel.slideSyncEnabled {
+                    Text(viewModel.slideReading?.label ?? (viewModel.slideSyncWarning.isEmpty ? "procurando…" : "atenção"))
+                        .font(.system(size: 10, weight: .medium))
+                        .lineLimit(1)
+                    if !viewModel.slideSyncWarning.isEmpty {
+                        Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 9))
+                    }
+                }
+            }
+            .foregroundStyle(color)
+            .frame(minWidth: 24, minHeight: 24)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Toggle("Sincronizar com o slide", isOn: $viewModel.slideSyncEnabled)
+            Button("Abrir Ajustes de Automação") { NSWorkspace.shared.open(PrompterViewModel.automationSettingsURL) }
+        }
+        .help(viewModel.slideSyncEnabled
+              ? (viewModel.slideSyncWarning.isEmpty
+                 ? "Sincronizando com o slide aberto. Clique para desligar."
+                 : viewModel.slideSyncWarning + (viewModel.slideSyncWarning.contains("Automação") ? " (Clique para abrir os Ajustes; botão direito para desligar.)" : " Clique para desligar."))
+              : "Sincronizar com o slide aberto no PowerPoint ou no Keynote")
     }
 }
 

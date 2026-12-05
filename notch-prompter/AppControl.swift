@@ -79,6 +79,12 @@ extension PrompterViewModel {
         lines.append("MODOS")
         lines.append("- Prompter: \(isPrompterVisible ? "visível" : "oculto"); rolagem: \(isPlaying ? "rolando" : "parada")")
         lines.append("- Seguir minha fala: \(followSpeech ? "ligado" : "desligado")")
+        if slideSyncEnabled {
+            let reading = slideReading.map { "\($0.label)\($0.presenting ? " (apresentando)" : " (edição)")" } ?? "nenhuma apresentação lida"
+            lines.append("- Sincronizar com o slide: ligado; \(reading)" + (slideSyncWarning.isEmpty ? "" : ". Aviso: \(slideSyncWarning)"))
+        } else {
+            lines.append("- Sincronizar com o slide (PowerPoint/Keynote): desligado")
+        }
         lines.append("- Ouvir a reunião: \(meeting.isListening ? "ligado" : "desligado"); responder sozinho: \(meeting.autoAnswer ? "sim" : "não")")
         lines.append("- Barra de ferramentas: \(showToolbar ? "visível" : "oculta")")
         lines.append("- Respostas: \(meeting.provider.name)")
@@ -192,6 +198,12 @@ extension PrompterViewModel {
             return goToNextSlide().map { "Slide \($0)." } ?? "Não há próximo [Slide N] no roteiro."
         case "previous_slide":
             return goToPreviousSlide().map { "Slide \($0)." } ?? "Não há [Slide N] anterior."
+        case "slide_sync_on":
+            slideSyncEnabled = true
+            return "Sincronização com o PowerPoint/Keynote ligada."
+        case "slide_sync_off":
+            slideSyncEnabled = false
+            return "Sincronização com o PowerPoint/Keynote desligada."
         case "toggle_toolbar":
             showToolbar.toggle()
             return showToolbar ? "Barra de ferramentas visível." : "Barra de ferramentas oculta."

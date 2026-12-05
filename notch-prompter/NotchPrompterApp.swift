@@ -93,6 +93,8 @@ struct MenuContent: View {
 
         Toggle("Seguir minha fala", isOn: $viewModel.followSpeech)
 
+        Toggle("Sincronizar com o slide (PowerPoint/Keynote)", isOn: $viewModel.slideSyncEnabled)
+
         Toggle("Barra de ferramentas", isOn: $viewModel.showToolbar)
 
         Button("Importar apresentação…") {

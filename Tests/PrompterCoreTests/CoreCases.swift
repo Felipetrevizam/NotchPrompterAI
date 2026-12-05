@@ -56,7 +56,8 @@ enum CoreCases {
         ("ferramentas: validação de entradas", toolValidation),
         ("preparação: notas e perguntas previstas", meetingPrep),
         ("marcadores [Slide N]", slideMarkers),
-        ("socket local: ida e volta", localSocketRoundTrip)
+        ("socket local: ida e volta", localSocketRoundTrip),
+        ("sincronização de slides", slideSync)
     ]
 
     static func normalization() throws {
@@ -452,6 +453,32 @@ enum CoreCases {
         let big = String(repeating: "x", count: 500_000)
         let bigReply = try LocalSocket.send(ControlMessage.request(tool: big, arguments: [:]), path: path)
         try checkEqual(ControlMessage.parseResponse(bigReply).text.count, 500_000 + 7) // "eco " + texto + " -1"
+    }
+
+    static func slideSync() throws {
+        try checkEqual(SlideSync.parse("show|4|12\n", source: .keynote),
+                       SlideSync.Reading(source: .keynote, presenting: true, slide: 4, total: 12))
+        try checkEqual(SlideSync.parse("edit|2|3", source: .powerPoint)?.label, "PowerPoint · slide 2/3")
+        try check(SlideSync.parse("none", source: .keynote) == nil, "sem apresentação")
+        try check(SlideSync.parse("show|9|3", source: .keynote) == nil, "slide fora do total")
+        let script = "[Slide 1]\nA\n[Slide 2]\nB\n[Slide 3]\nC"
+        let offsets = ScriptMarkers.slideOffsets(in: script).map(\.offset)
+        let s2 = SlideSync.Reading(source: .powerPoint, presenting: true, slide: 2, total: 3)
+        try checkEqual(SlideSync.decide(s2, previous: nil, script: script), .jump(offset: offsets[1]))
+        try checkEqual(SlideSync.decide(s2, previous: s2, script: script), .stay)
+        let s3 = SlideSync.Reading(source: .powerPoint, presenting: true, slide: 3, total: 3)
+        try checkEqual(SlideSync.decide(s3, previous: s2, script: script), .jump(offset: offsets[2]))
+        let other = SlideSync.Reading(source: .powerPoint, presenting: true, slide: 2, total: 12)
+        guard case .mismatch = SlideSync.decide(other, previous: nil, script: script) else {
+            throw CheckFailure(description: "contagem diferente deveria avisar")
+        }
+        guard case .mismatch = SlideSync.decide(s2, previous: nil, script: "sem marcadores") else {
+            throw CheckFailure(description: "sem marcadores deveria avisar")
+        }
+        // Numeração do roteiro começando em 5: usa a ordem.
+        let renumbered = "[Slide 5]\nA\n[Slide 6]\nB\n[Slide 7]\nC"
+        try checkEqual(SlideSync.decide(s2, previous: nil, script: renumbered),
+                       .jump(offset: ScriptMarkers.slideOffsets(in: renumbered)[1].offset))
     }
 
     static func unwrap<T>(_ value: T?, file: StaticString = #fileID, line: UInt = #line) throws -> T {
