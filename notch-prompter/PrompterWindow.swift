@@ -100,6 +100,12 @@ final class PrompterWindow {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    /// Posição do prompter quando visível (mesmo durante a animação de esconder).
+    var restingFrame: NSRect {
+        guard let screen = getSelectedScreen() else { return window.frame }
+        return topCenterFrame(width: viewModel.prompterWidth, height: viewModel.prompterHeight, screen: screen)
+    }
+
     private func resizeWindow(width: CGFloat, height: CGFloat) {
         guard let screen = getSelectedScreen() else { return }
         let frame = topCenterFrame(width: width, height: height, screen: screen)

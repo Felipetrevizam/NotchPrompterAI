@@ -88,7 +88,40 @@ Escolha na aba *Reunião* uma pasta com seus documentos (PDF, DOCX, PPTX, MD, TX
 
 As respostas citam `[conversa]` e `[contexto]` quando vêm dessas fontes.
 
-Diagnóstico sem interface: `~/Applications/NotchPrompter.app/Contents/MacOS/NotchPrompter --knowledge <pasta> [--context-session <id>] --ask "pergunta"` responde e grava o tempo e o texto em `~/Library/Caches/NotchPrompter/diagnostic.log`.
+Diagnóstico sem interface: `~/Applications/NotchPrompter.app/Contents/MacOS/NotchPrompter --knowledge <pasta> [--context-session <id>] --ask "pergunta"` responde e grava o tempo e o texto em `~/Library/Caches/NotchPrompter/diagnostic.log`. `--install-mcp` faz o mesmo que o botão **Instalar no Claude** e grava o relatório no mesmo arquivo.
+
+### Barra de ferramentas
+
+Uma barra compacta aparece logo abaixo do prompter (também oculta em gravações e compartilhamentos de tela). Arraste pela alça à esquerda; duplo clique na alça a devolve para baixo do prompter. Botões: mostrar/esconder o prompter, voltar ao início, slide anterior/próximo (pula para os cabeçalhos `[Slide N]`), rolar/pausar, **Seguir minha fala** (com indicador de nível do microfone), **Ouvir a reunião**, **Responder a última fala**, campo de pergunta rápida, fonte A−/A+, importar apresentação, Ajustes e ocultar a barra. A bolinha de status fica verde ouvindo, azul enquanto o Claude responde e laranja com erro (passe o mouse para ver o motivo). O menu da barra de menus tem os mesmos itens principais e a opção **Barra de ferramentas** para mostrá-la de novo.
+
+### Preparar a reunião por um chat do Claude (MCP)
+
+O app traz um servidor MCP (`NotchPrompter.app/Contents/MacOS/notchprompter-mcp`). Na aba *Reunião*, **Instalar no Claude** registra esse servidor:
+
+- no app Claude (Desktop), acrescentando `notchprompter` em `mcpServers` de `~/Library/Application Support/Claude/claude_desktop_config.json`, sem mexer nas outras entradas e com um backup `claude_desktop_config.backup-<data>.json` na mesma pasta. Depois, feche o app Claude (⌘Q) e abra de novo;
+- no Claude Code, com `claude mcp add --scope user notchprompter -- <executável>` (vale para todas as pastas).
+
+Em qualquer chat, peça, por exemplo: *"prepare o teleprompter para a reunião de amanhã com este roteiro e o contexto desta conversa"*. O chat usa as ferramentas:
+
+| Ferramenta | O que faz |
+|---|---|
+| `get_status` | roteiro atual (resumo, slides, posição), contexto, base, notas, perguntas previstas e modos ligados |
+| `set_script(text, title?)` | define o roteiro (use `[Slide N]` e `[notas]`) |
+| `import_presentation(path)` | importa PPTX, PDF, TXT ou MD do Mac |
+| `set_meeting_context(text, title?, replace?)` | acrescenta (ou substitui) o contexto da reunião; é assim que o chat manda o conteúdo da conversa |
+| `set_knowledge_folder(path)` | escolhe a pasta de documentos |
+| `add_knowledge_note(title, text)` | nota extra na base |
+| `add_expected_qa(question, answer)` | pergunta prevista com resposta preparada; o Claude da reunião usa primeiro |
+| `clear_meeting_prep(include_context?)` | apaga notas e perguntas previstas (e o contexto, se pedido) |
+| `prompter_control(action)` | play, pause, reset, show, hide, next_slide, previous_slide, toggle_toolbar |
+
+Funciona no app Claude (Desktop) e no Claude Code. O claude.ai no navegador não acessa servidores locais. As entradas são validadas e limitadas (por exemplo, 300 mil caracteres por roteiro ou contexto).
+
+O servidor conversa com o app por um socket Unix em `~/Library/Application Support/NotchPrompter/control.sock` (pasta 700, socket 600, só aceita processos do mesmo usuário; nada escuta na rede). Se o app estiver fechado, o servidor o abre.
+
+**Conversas do chat do Claude:** o app Claude guarda as conversas na nuvem; no Mac fica só o cache interno do Electron (IndexedDB), sem formato estável e legível. Por isso elas não aparecem no seletor *Conversa de contexto* (que lista só as do Claude Code). Para usá-las, peça no chat: *"envie o contexto desta conversa para o teleprompter"*, e ele usa `set_meeting_context`.
+
+Teste manual por JSON-RPC: `printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_status"}}' | ~/Applications/NotchPrompter.app/Contents/MacOS/notchprompter-mcp`
 
 ### Atribuição e licença
 

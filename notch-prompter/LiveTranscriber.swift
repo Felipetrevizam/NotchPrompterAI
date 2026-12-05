@@ -2,6 +2,7 @@ import Foundation
 import Speech
 import AVFoundation
 import CoreMedia
+import QuartzCore
 
 /// Transcrição contínua com SFSpeechRecognizer, alimentada por buffers de áudio
 /// (microfone via AVAudioEngine ou áudio do sistema via ScreenCaptureKit).
@@ -198,6 +199,9 @@ final class LiveTranscriber {
 final class MicrophoneSource {
     private let engine = AVAudioEngine()
     private(set) var isRunning = false
+    /// Nível do microfone (0…1), na main thread, ~10 vezes por segundo.
+    var onLevel: ((Float) -> Void)?
+    private var lastLevelReport: CFTimeInterval = 0
 
     func start(feeding transcriber: LiveTranscriber) throws {
         stop()
@@ -208,12 +212,27 @@ final class MicrophoneSource {
                           userInfo: [NSLocalizedDescriptionKey: "Nenhum microfone disponível."])
         }
         input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             transcriber.append(buffer)
+            self?.reportLevel(buffer)
         }
         engine.prepare()
         try engine.start()
         isRunning = true
+    }
+
+    private func reportLevel(_ buffer: AVAudioPCMBuffer) {
+        let now = CACurrentMediaTime()
+        guard now - lastLevelReport > 0.1, let onLevel, let samples = buffer.floatChannelData?[0] else { return }
+        lastLevelReport = now
+        let count = Int(buffer.frameLength)
+        guard count > 0 else { return }
+        var sum: Float = 0
+        for i in 0..<count { sum += samples[i] * samples[i] }
+        let rms = (sum / Float(count)).squareRoot()
+        // Escala aproximada: fala normal (~0,02–0,1 RMS) ocupa boa parte do indicador.
+        let level = min(1, max(0, (20 * log10(max(rms, 1e-5)) + 60) / 50))
+        DispatchQueue.main.async { onLevel(level) }
     }
 
     func stop() {
