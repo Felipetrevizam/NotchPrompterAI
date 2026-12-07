@@ -135,6 +135,11 @@ struct SidePanelView: View {
     let onResetPosition: () -> Void
 
     var body: some View {
+        VStack(spacing: 4) {
+        // Alça: arrastar move o painel; duplo clique devolve para o lado do prompter.
+        PanelDragHandle(onDoubleClick: onResetPosition, drawsGrabber: true)
+            .frame(width: 77, height: 10)
+            .help("Arraste para mover. Duplo clique: volta para o lado do prompter.")
         Grid(horizontalSpacing: 5, verticalSpacing: 5) {
             GridRow {
                 PanelButton("chevron.up", "Subir 1 linha (↑)", repeats: true) { viewModel.moveLines(-1) }
@@ -149,7 +154,10 @@ struct SidePanelView: View {
                 PanelButton("arrow.down.to.line", "Ir ao fim do roteiro (⌘↓)") { viewModel.goToEnd() }
             }
         }
-        .padding(6)
+        }
+        .padding(.horizontal, 6)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
         .background(
             PanelDragHandle(onDoubleClick: onResetPosition)
                 .background(
@@ -235,10 +243,12 @@ private struct PanelButton: View {
 /// Fundo do painel: arrastar move o painel, duplo clique devolve para o lado do prompter.
 private struct PanelDragHandle: NSViewRepresentable {
     let onDoubleClick: () -> Void
+    var drawsGrabber = false
 
     func makeNSView(context: Context) -> HandleView {
         let view = HandleView()
         view.onDoubleClick = onDoubleClick
+        view.drawsGrabber = drawsGrabber
         return view
     }
 
@@ -248,6 +258,14 @@ private struct PanelDragHandle: NSViewRepresentable {
 
     final class HandleView: NSView {
         var onDoubleClick: (() -> Void)?
+        var drawsGrabber = false
+
+        override func draw(_ dirtyRect: NSRect) {
+            guard drawsGrabber else { return }
+            NSColor.white.withAlphaComponent(0.45).setFill()
+            NSBezierPath(roundedRect: NSRect(x: bounds.midX - 16, y: bounds.midY - 2, width: 32, height: 4),
+                         xRadius: 2, yRadius: 2).fill()
+        }
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
