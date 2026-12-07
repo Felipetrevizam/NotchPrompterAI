@@ -196,6 +196,13 @@ extension PrompterViewModel {
         return starts
     }
 
+    /// Vai à última linha do roteiro, que para na linha de leitura (o offset máximo).
+    func goToEnd() {
+        if isPlaying { pause() }
+        animateScroll(to: maxOffset)
+        noteManualScroll()
+    }
+
     func goToTop() {
         animateScroll(to: 0)
         resetSpeechPosition()
@@ -224,11 +231,16 @@ extension PrompterViewModel {
 
 extension PrompterViewModel {
     /// Teclas com o app em foco: ↑/↓ linha, ⇧↑/↓ 5 linhas, ⌥↑/↓ parágrafo, [ ] slide,
-    /// Home ou 0 início, espaço rolar/pausar, C comentários, − e = fonte.
+    /// Home, ⌘↑ ou 0 início, End ou ⌘↓ fim, espaço rolar/pausar, C comentários, − e = fonte.
     /// Devolve `false` (deixa a tecla seguir) dentro de campos de texto ou com ⌘/⌃.
     func handleLocalKey(_ event: NSEvent) -> Bool {
         if NSApp.keyWindow?.firstResponder is NSText { return false }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // ⌘↑ / ⌘↓: início e fim do roteiro.
+        if flags.contains(.command), !flags.contains(.control), event.keyCode == 126 || event.keyCode == 125 {
+            event.keyCode == 126 ? goToTop() : goToEnd()
+            return true
+        }
         if flags.contains(.command) || flags.contains(.control) { return false }
         let shift = flags.contains(.shift)
         let option = flags.contains(.option)
@@ -241,6 +253,9 @@ extension PrompterViewModel {
             return true
         case 115: // Home
             goToTop()
+            return true
+        case 119: // End
+            goToEnd()
             return true
         default:
             break

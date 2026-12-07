@@ -127,80 +127,41 @@ private final class NonKeyPanel: NSPanel {
 
 // MARK: - Conteúdo
 
+/// Só os seis comandos de navegação, em 2 colunas × 3 linhas, sem texto. O painel se arrasta
+/// pelo fundo (as bordas e os vãos entre os botões); duplo clique no fundo devolve para o lado do
+/// prompter. Trocar de lado e ocultar ficam nas Ajustes, no menu e na barra de ferramentas.
 struct SidePanelView: View {
     @ObservedObject var viewModel: PrompterViewModel
     let onResetPosition: () -> Void
 
     var body: some View {
-        VStack(spacing: 6) {
-            PanelDragHandle(onDoubleClick: onResetPosition)
-                .frame(width: 60, height: 12)
-                .help("Arraste para mover. Duplo clique: volta para o lado do prompter.")
-
-            row {
+        Grid(horizontalSpacing: 5, verticalSpacing: 5) {
+            GridRow {
                 PanelButton("chevron.up", "Subir 1 linha (↑)", repeats: true) { viewModel.moveLines(-1) }
                 PanelButton("chevron.down", "Descer 1 linha (↓)", repeats: true) { viewModel.moveLines(1) }
             }
-            row {
+            GridRow {
                 PanelButton("chevron.up.2", "Subir 5 linhas (⇧↑)", repeats: true) { viewModel.moveLines(-5) }
                 PanelButton("chevron.down.2", "Descer 5 linhas (⇧↓)", repeats: true) { viewModel.moveLines(5) }
             }
-            row {
-                PanelButton("arrow.up.to.line", "Parágrafo anterior (⌥↑)", repeats: true) { viewModel.moveParagraph(forward: false) }
-                PanelButton("arrow.down.to.line", "Próximo parágrafo (⌥↓)", repeats: true) { viewModel.moveParagraph(forward: true) }
-            }
-            row {
-                PanelButton("backward.frame.fill", "Slide anterior ([)") { _ = viewModel.goToPreviousSlide() }
-                PanelButton("forward.frame.fill", "Próximo slide (])") { _ = viewModel.goToNextSlide() }
-            }
-            row {
-                PanelButton("backward.end.fill", "Voltar ao início (Home ou 0)") { viewModel.goToTop() }
-                PanelButton(viewModel.isPlaying ? "pause.fill" : "play.fill",
-                            viewModel.followSpeech ? "Desligue \"Seguir minha fala\" para rolar por tempo"
-                                                   : (viewModel.isPlaying ? "Pausar (espaço)" : "Rolar (espaço)"),
-                            active: viewModel.isPlaying) { viewModel.togglePlayPause() }
-                    .disabled(viewModel.followSpeech)
-            }
-
-            Divider().frame(width: 64)
-
-            PanelButton(viewModel.showAnnotations ? "text.bubble.fill" : "text.bubble",
-                        viewModel.showAnnotations ? "Esconder os [comentários] (C)" : "Mostrar os [comentários] (C)",
-                        label: "[ ]", active: viewModel.showAnnotations, wide: true) {
-                viewModel.showAnnotations.toggle()
-            }
-            row {
-                PanelButton("textformat.size.smaller", "Diminuir a fonte (−)", repeats: true) { viewModel.decreaseFont() }
-                PanelButton("textformat.size.larger", "Aumentar a fonte (=)", repeats: true) { viewModel.increaseFont() }
-            }
-            row {
-                PanelButton("tortoise.fill", "Velocidade − (\(Int(viewModel.speed)) pt/s)", repeats: true) { viewModel.decreaseSpeedStep() }
-                PanelButton("hare.fill", "Velocidade + (\(Int(viewModel.speed)) pt/s)", repeats: true) { viewModel.increaseSpeedStep() }
-            }
-            row {
-                PanelButton("rectangle.compress.vertical", "Prompter mais baixo (\(Int(viewModel.prompterHeight)) px)", repeats: true) { viewModel.decreasePrompterHeight() }
-                PanelButton("rectangle.expand.vertical", "Prompter mais alto (\(Int(viewModel.prompterHeight)) px)", repeats: true) { viewModel.increasePrompterHeight() }
-            }
-
-            Divider().frame(width: 64)
-
-            row {
-                PanelButton("arrow.left.arrow.right", "Trocar o painel de lado", small: true) { viewModel.sidePanelOnLeft.toggle() }
-                PanelButton("xmark", "Ocultar o painel (volte a mostrar pela barra ou pelo menu)", small: true) { viewModel.showSidePanel = false }
+            GridRow {
+                PanelButton("arrow.up.to.line", "Ir ao início do roteiro (⌘↑)") { viewModel.goToTop() }
+                PanelButton("arrow.down.to.line", "Ir ao fim do roteiro (⌘↓)") { viewModel.goToEnd() }
             }
         }
         .padding(6)
         .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(.ultraThinMaterial)
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.12), lineWidth: 1))
+            PanelDragHandle(onDoubleClick: onResetPosition)
+                .background(
+                    RoundedRectangle(cornerRadius: 12)
+                        .fill(.ultraThinMaterial)
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.12), lineWidth: 1))
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .help("Arraste pelo fundo para mover. Duplo clique: volta para o lado do prompter.")
         )
         .environment(\.colorScheme, .dark)
         .fixedSize()
-    }
-
-    private func row<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        HStack(spacing: 6) { content() }
     }
 }
 
@@ -239,7 +200,7 @@ private struct PanelButton: View {
                 Text(label).font(.system(size: 12, weight: .bold, design: .monospaced))
             }
         }
-        .frame(width: wide ? 76 : 35, height: small ? 26 : 35)
+        .frame(width: wide ? 76 : 36, height: small ? 26 : 36)
         .foregroundStyle(active ? Color.accentColor : Color.primary)
         .background(
             RoundedRectangle(cornerRadius: 8)
@@ -271,7 +232,7 @@ private struct PanelButton: View {
     }
 }
 
-/// Alça para arrastar o painel sem borda.
+/// Fundo do painel: arrastar move o painel, duplo clique devolve para o lado do prompter.
 private struct PanelDragHandle: NSViewRepresentable {
     let onDoubleClick: () -> Void
 
@@ -287,12 +248,6 @@ private struct PanelDragHandle: NSViewRepresentable {
 
     final class HandleView: NSView {
         var onDoubleClick: (() -> Void)?
-
-        override func draw(_ dirtyRect: NSRect) {
-            NSColor.secondaryLabelColor.setFill()
-            NSBezierPath(roundedRect: NSRect(x: bounds.midX - 14, y: bounds.midY - 2, width: 28, height: 4),
-                         xRadius: 2, yRadius: 2).fill()
-        }
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 

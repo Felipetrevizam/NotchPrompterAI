@@ -797,7 +797,7 @@ struct KeyboardTabView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
-                Text("Com o app em foco (fora de campos de texto): ↑/↓ linha, ⇧↑/↓ 5 linhas, ⌥↑/↓ parágrafo, [ e ] slide, 0 ou Home início, espaço rolar/pausar, C [comentários], − e = fonte.")
+                Text("Com o app em foco (fora de campos de texto): ↑/↓ linha, ⇧↑/↓ 5 linhas, ⌥↑/↓ parágrafo, [ e ] slide, 0, Home ou ⌘↑ início, End ou ⌘↓ fim, espaço rolar/pausar, C [comentários], − e = fonte.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
 
@@ -837,6 +837,7 @@ struct KeyboardTabView: View {
                         ShortcutRow(icon: "arrow.up.to.line", title: "Parágrafo anterior / próximo", shortcut: "⌃ + ⌥ + ⌘ + ↑ / ↓")
                         ShortcutRow(icon: "forward.frame", title: "Slide anterior / próximo", shortcut: "⌃ + ⌥ + [ / ]")
                         ShortcutRow(icon: "backward.end", title: "Voltar ao início", shortcut: "⌃ + ⌥ + 0")
+                        ShortcutRow(icon: "forward.end", title: "Ir ao fim", shortcut: "⌃ + ⌥ + E")
                         ShortcutRow(icon: "text.bubble", title: "Mostrar / esconder [comentários]", shortcut: "⌃ + ⌥ + C")
                         ShortcutRow(icon: "textformat.size", title: "Fonte menor / maior", shortcut: "⌃ + ⌥ + − / =")
                     }

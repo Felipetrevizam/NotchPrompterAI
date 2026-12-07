@@ -112,6 +112,9 @@ struct MenuContent: View {
 
         Toggle("Painel lateral", isOn: $viewModel.showSidePanel)
 
+        Toggle("Painel lateral à esquerda", isOn: $viewModel.sidePanelOnLeft)
+            .disabled(!viewModel.showSidePanel)
+
         Toggle("Mostrar [comentários]", isOn: $viewModel.showAnnotations)
 
         Button("Importar apresentação…") {

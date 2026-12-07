@@ -13,7 +13,8 @@ public enum ControlTools {
     public static let maxQA = 200
 
     public static let controlActions = ["play", "pause", "reset", "show", "hide", "next_slide", "previous_slide",
-                                        "toggle_toolbar", "slide_sync_on", "slide_sync_off"]
+                                        "toggle_toolbar", "slide_sync_on", "slide_sync_off",
+                                        "go_to_end", "toggle_side_panel", "show_comments", "hide_comments"]
 
     private static func schema(_ properties: [String: [String: Any]], required: [String] = []) -> [String: Any] {
         ["type": "object", "properties": properties, "required": required, "additionalProperties": false]
@@ -79,7 +80,7 @@ public enum ControlTools {
         ],
         [
             "name": "prompter_control",
-            "description": "NotchPrompter AI: Controla o teleprompter: play (rolar), pause, reset (voltar ao início), show/hide (mostrar ou esconder), next_slide/previous_slide (ir ao próximo [Slide N] ou ao anterior), toggle_toolbar (mostrar ou esconder a barra de ferramentas), slide_sync_on/slide_sync_off (seguir ou não o slide aberto no PowerPoint/Keynote).",
+            "description": "NotchPrompter AI: Controla o teleprompter: play (rolar), pause, reset (voltar ao início), show/hide (mostrar ou esconder), next_slide/previous_slide (ir ao próximo [Slide N] ou ao anterior), toggle_toolbar (mostrar ou esconder a barra de ferramentas), slide_sync_on/slide_sync_off (seguir ou não o slide aberto no PowerPoint/Keynote), go_to_end (ir à última linha do roteiro), toggle_side_panel (mostrar ou esconder o painel lateral), show_comments/hide_comments (mostrar ou esconder os [comentários]).",
             "inputSchema": schema(["action": ["type": "string", "enum": controlActions, "description": "Ação a executar."]],
                                   required: ["action"])
         ]
