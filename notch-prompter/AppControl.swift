@@ -2,6 +2,8 @@ import Foundation
 import AppKit
 import UniformTypeIdentifiers
 import PrompterCore
+import AVFoundation
+import Speech
 
 /// Ações do app usadas pela barra de ferramentas, pelo menu e pelo servidor MCP.
 extension PrompterViewModel {
@@ -78,7 +80,11 @@ extension PrompterViewModel {
         lines.append("")
         lines.append("MODOS")
         lines.append("- Prompter: \(isPrompterVisible ? "visível" : "oculto"); rolagem: \(isPlaying ? "rolando" : "parada")")
-        lines.append("- Seguir minha fala: \(followSpeech ? "ligado" : "desligado")")
+        lines.append("- Seguir minha fala: \(followSpeech ? "ligado" : "desligado")"
+                     + (followStatus.isEmpty ? "" : "; \(followStatus)")
+                     + (followIssue.map { "; problema: \($0.message)" } ?? "")
+                     + "; permissões: microfone \(AVCaptureDevice.authorizationStatus(for: .audio).rawValue), fala \(SFSpeechRecognizer.authorizationStatus().rawValue)"
+                     + (followSpeech ? "; palavra \(aligner.position) de \(aligner.wordCount); ouvido: \"\(lastHeard)\"; nível do microfone \(Int(micLevel * 100))%" : ""))
         if slideSyncEnabled {
             let reading = slideReading.map { "\($0.label)\($0.presenting ? " (apresentando)" : " (edição)")" } ?? "nenhuma apresentação lida"
             lines.append("- Sincronizar com o slide: ligado; \(reading)" + (slideSyncWarning.isEmpty ? "" : ". Aviso: \(slideSyncWarning)"))
