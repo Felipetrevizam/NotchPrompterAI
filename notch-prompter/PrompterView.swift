@@ -98,7 +98,8 @@ class PrompterHostingView: NSView {
 
         let options: NSTrackingArea.Options = [
             .mouseEnteredAndExited,
-            .activeAlways
+            .activeAlways,
+            .inVisibleRect
         ]
 
         trackingArea = NSTrackingArea(
@@ -113,22 +114,26 @@ class PrompterHostingView: NSView {
         }
     }
 
+    /// O mouse está sobre o prompter (independe de "pausar ao passar o mouse").
+    private var mouseInside = false
+
     override func mouseEntered(with event: NSEvent) {
+        mouseInside = true
         handleHoverChange(hovering: true)
     }
 
     override func mouseExited(with event: NSEvent) {
+        mouseInside = false
         handleHoverChange(hovering: false)
     }
 
     override func scrollWheel(with event: NSEvent) {
-        // Only handle scroll when hovering
-        guard isHovering else { return }
-
-        let scrollAmount = event.scrollingDeltaY
-        let sensitivity: CGFloat = 100.0
-
-        viewModel.offset = max(0, viewModel.offset - scrollAmount * sensitivity)
+        // Só rola com o mouse sobre o prompter (o evento pode chegar de um gesto que começou fora).
+        let point = convert(event.locationInWindow, from: nil)
+        guard mouseInside || bounds.contains(point) else { return }
+        // Fim da inércia do trackpad: ignora, para não continuar andando depois de soltar.
+        if event.momentumPhase == .ended || event.momentumPhase == .cancelled { return }
+        viewModel.handleScrollWheel(deltaY: event.scrollingDeltaY, precise: event.hasPreciseScrollingDeltas)
     }
 
     private func handleHoverChange(hovering: Bool) {
@@ -163,24 +168,9 @@ struct PrompterContentView: View {
     var body: some View {
         ZStack {
             viewModel.prompterTheme.backgroundColor.opacity(viewModel.opacity)
-            GeometryReader { geo in
-                VStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    movingText
-                        .frame(width: geo.size.width, alignment: .center)
-                        .offset(y: -viewModel.offset)
-                        .background(HeightReader(height: $contentHeight))
-                    Spacer(minLength: 0)
-                }
-                .clipped()
-                .onChange(of: viewModel.text) { _, _ in
-                    viewModel.offset = 0
-                }
-                .onChange(of: contentHeight) { _, newHeight in
-                    viewModel.contentHeight = newHeight
-                }
-                .onAppear { viewModel.contentHeight = contentHeight }
-            }
+            // Texto do roteiro, diagramado e posicionado pelo view model (ScriptLayout.swift).
+            ScriptViewport(viewModel: viewModel)
+                .allowsHitTesting(false)
 
             // Fade overlays
             VStack(spacing: 0) {
@@ -213,7 +203,7 @@ struct PrompterContentView: View {
                     Spacer()
                     ProgressBarView(
                         currentOffset: viewModel.offset,
-                        totalHeight: contentHeight,
+                        totalHeight: viewModel.maxOffset,
                         theme: viewModel.prompterTheme
                     )
                 }
@@ -333,67 +323,6 @@ struct PrompterContentView: View {
             NSApp.postEvent(event, atStart: true)
         }
     }
-
-    private var movingText: some View {
-        return VStack(spacing: viewModel.lineHeight) {
-            textBlock
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 32)
-    }
-
-    private var textBlock: some View {
-        let base = viewModel.scriptBaseText
-        let text = "\n" + base + "\n\n[the end]"
-
-        return Text(attributedText(from: text))
-            .multilineTextAlignment(viewModel.textAlignment.swiftUIAlignment)
-            .lineSpacing(viewModel.lineHeight)
-            .lineLimit(nil)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .center)
-    }
-
-    private func attributedText(from text: String) -> AttributedString {
-        var attributedString = AttributedString(text)
-
-        // Default font and color
-        let defaultFont = Font.system(size: viewModel.fontSize, weight: .regular, design: viewModel.fontDesign)
-        let defaultColor = viewModel.prompterTheme.textColor
-
-        // Apply default attributes to entire string
-        attributedString.font = defaultFont
-        attributedString.foregroundColor = defaultColor
-
-        // Find and style text in [brackets]
-        let pattern = "\\[[^\\]]+\\]"
-        if let regex = try? NSRegularExpression(pattern: pattern, options: []) {
-            let nsString = text as NSString
-            let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: nsString.length))
-
-            for match in matches {
-                let range = match.range
-                if let stringRange = Range(range, in: text) {
-                    let attributedRange = Range(stringRange, in: attributedString)
-                    if let attributedRange = attributedRange {
-                        // Make annotation text italic and dimmed
-                        attributedString[attributedRange].font = Font.system(size: viewModel.fontSize, weight: .regular, design: viewModel.fontDesign).italic()
-                        attributedString[attributedRange].foregroundColor = viewModel.prompterTheme.textColor.opacity(0.4)
-                    }
-                }
-            }
-        }
-
-        // Seguir a fala: palavras já lidas ficam esmaecidas.
-        let readCount = viewModel.readCharacterCount
-        if readCount > 0 {
-            let end = min(readCount + 1, attributedString.characters.count) // +1 pelo "\n" inicial
-            let endIndex = attributedString.characters.index(attributedString.startIndex, offsetBy: end)
-            attributedString[attributedString.startIndex..<endIndex].foregroundColor = defaultColor.opacity(0.3)
-        }
-
-        return attributedString
-    }
 }
 
 // MARK: - Faixa de resposta (reunião)
@@ -455,21 +384,6 @@ struct AnswerBandView: View {
         }
     }
 }
-
-// MARK: - Height reader
-private struct HeightReader: View {
-    @Binding var height: CGFloat
-    var body: some View {
-        GeometryReader { proxy in
-            Color.clear
-                .onAppear { height = proxy.size.height }
-                .onChange(of: proxy.size) { _, newSize in
-                    height = newSize.height
-                }
-        }
-    }
-}
-
 
 // MARK: - Progress bar
 struct ProgressBarView: View {

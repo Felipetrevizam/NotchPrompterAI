@@ -84,7 +84,8 @@ extension PrompterViewModel {
             switch SlideSync.decide(reading, previous: previous, script: scriptBaseText) {
             case .jump(let offset):
                 slideSyncWarning = ""
-                jump(toCharacter: offset)
+                // Na primeira linha de fala do slide, não no [Slide N] nem nas notas.
+                jump(toCharacter: speechStart(ofMarkerAt: offset))
             case .stay:
                 slideSyncWarning = ""
             case .mismatch(let message):

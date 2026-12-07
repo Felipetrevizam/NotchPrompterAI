@@ -203,6 +203,22 @@ struct ToolbarView: View {
 
             icon("textformat.size.smaller", help: "Diminuir a fonte") { viewModel.decreaseFont() }
             icon("textformat.size.larger", help: "Aumentar a fonte") { viewModel.increaseFont() }
+            icon(viewModel.showAnnotations ? "text.bubble.fill" : "text.bubble",
+                 help: viewModel.showAnnotations ? "Esconder os [comentários] e deixar só o texto a ler"
+                                                 : "Mostrar os [comentários]",
+                 active: viewModel.showAnnotations) {
+                viewModel.showAnnotations.toggle()
+            }
+            icon("rectangle.compress.vertical", help: "Prompter mais baixo (\(Int(viewModel.prompterHeight)) px)") {
+                viewModel.decreasePrompterHeight()
+            }
+            icon("rectangle.expand.vertical", help: "Prompter mais alto (\(Int(viewModel.prompterHeight)) px)") {
+                viewModel.increasePrompterHeight()
+            }
+            icon("sidebar.right", help: viewModel.showSidePanel ? "Ocultar o painel lateral" : "Mostrar o painel lateral",
+                 active: viewModel.showSidePanel) {
+                viewModel.showSidePanel.toggle()
+            }
 
             divider
 

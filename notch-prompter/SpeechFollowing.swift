@@ -24,8 +24,13 @@ extension PrompterViewModel {
             .removeDuplicates()
             .dropFirst()
             .sink { [weak self] enabled in
-                guard let self else { return }
-                enabled ? self.startFollowing() : self.stopFollowing()
+                // O sink roda antes de `followSpeech` mudar (willSet). Se começar aqui, quem lê
+                // `followSpeech` logo em seguida ainda vê o valor antigo; com o microfone já liberado,
+                // a resposta da permissão chega na hora e a escuta desistia em silêncio.
+                DispatchQueue.main.async {
+                    guard let self, self.followSpeech == enabled else { return }
+                    enabled ? self.startFollowing() : self.stopFollowing()
+                }
             }
             .store(in: &cancellablesForFollowing)
 
@@ -76,6 +81,7 @@ extension PrompterViewModel {
 
     func rebuildAligner() {
         aligner = SpeechAligner(script: scriptBaseText)
+        alignerScript = scriptBaseText
         carryWords = []
         readCharacterCount = 0
         wordsSinceAdvance = 0
@@ -98,14 +104,22 @@ extension PrompterViewModel {
         followStatus = "Pedindo permissões…"
 
         MicrophoneSource.requestAccess { [weak self] micGranted in
-            guard let self, self.followSpeech else { return }
+            guard let self else { return }
+            guard self.followSpeech else {
+                self.followStatus = ""
+                return
+            }
             guard micGranted else {
                 self.followIssue = .micDenied
                 self.followSpeech = false
                 return
             }
+            self.followStatus = "Microfone liberado; verificando o reconhecimento de fala…"
             LiveTranscriber.requestAuthorization { speechGranted in
-                guard self.followSpeech else { return }
+                guard self.followSpeech else {
+                    self.followStatus = ""
+                    return
+                }
                 guard speechGranted else {
                     self.followIssue = .speechDenied
                     self.followSpeech = false
@@ -155,44 +169,32 @@ extension PrompterViewModel {
         }
         wordsSinceAdvance = 0
         readCharacterCount = aligner.characterOffset(forPosition: aligner.position)
-        scrollToReadPosition()
+        // Logo depois de uma rolagem manual, não puxa o texto de volta (a pausa termina sozinha).
+        if !isFollowHeld { scrollToReadPosition() }
     }
 
-    /// Converte a posição em caracteres num offset: fração de caracteres × altura do conteúdo,
-    /// deixando a linha atual no terço superior da janela.
+    /// Põe na linha de leitura a linha que está sendo falada.
     func scrollToReadPosition() {
         scroll(toCharacter: readCharacterCount)
     }
 
-    // O prompter mostra "\n" + texto + "\n\n[the end]" com 32 pt de margem no topo.
-    private var displayedCharacterCount: Double { Double(scriptBaseText.count + 1 + 12) }
-    private var scrollTopPadding: CGFloat { 32 }
-
-    /// Rola para que o caractere `position` fique no terço superior da janela.
+    /// Rola (suavemente) para que a linha do caractere `position` do roteiro fique na linha de leitura.
+    /// A posição vem da diagramação real do texto, com ou sem os comentários visíveis.
     func scroll(toCharacter position: Int) {
-        guard contentHeight > 0 else { return }
-        let fraction = Double(position + 1) / max(displayedCharacterCount, 1)
-        let textHeight = max(contentHeight - scrollTopPadding, 0)
-        let lineY = scrollTopPadding + CGFloat(fraction) * textHeight
-        let target = min(max(lineY - prompterHeight / 3, 0), contentHeight)
-        withAnimation(.easeInOut(duration: 0.45)) {
-            offset = target
-        }
+        animateScroll(to: preparedLayout().lineTop(forScriptOffset: position))
     }
 
-    /// Caractere do roteiro que está no terço superior da janela agora (inverso de `scroll(toCharacter:)`).
+    /// Caractere do roteiro que está na linha de leitura agora (ou onde a rolagem em curso vai parar).
     var characterAtReadingLine: Int {
         if followSpeech, readCharacterCount > 0 { return readCharacterCount }
-        guard contentHeight > 0 else { return 0 }
-        let textHeight = max(contentHeight - scrollTopPadding, 1)
-        let lineY = offset + prompterHeight / 3
-        let fraction = Double((lineY - scrollTopPadding) / textHeight)
-        return max(0, Int(fraction * displayedCharacterCount) - 1)
+        return preparedLayout().scriptOffset(atY: navigationBase)
     }
 
     /// Vai para um caractere do roteiro e, se estiver seguindo a fala, move o alinhador junto.
     func jump(toCharacter position: Int) {
         if followSpeech {
+            ensureAlignerCurrent()
+            followHoldUntil = nil
             let word = aligner.tokens.firstIndex { $0.characterOffset >= position } ?? aligner.wordCount
             aligner.reset(to: word)
             carryWords = []
@@ -204,13 +206,13 @@ extension PrompterViewModel {
 
     func goToNextSlide() -> Int? {
         guard let marker = ScriptMarkers.next(after: characterAtReadingLine, in: scriptBaseText) else { return nil }
-        jump(toCharacter: marker.offset)
+        jump(toCharacter: speechStart(ofMarkerAt: marker.offset))
         return marker.number
     }
 
     func goToPreviousSlide() -> Int? {
         guard let marker = ScriptMarkers.previous(before: characterAtReadingLine, in: scriptBaseText) else { return nil }
-        jump(toCharacter: marker.offset)
+        jump(toCharacter: speechStart(ofMarkerAt: marker.offset))
         return marker.number
     }
 }
