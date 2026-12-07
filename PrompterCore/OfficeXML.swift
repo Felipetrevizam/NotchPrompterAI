@@ -24,6 +24,19 @@ public enum OfficeXML {
         return parser.parse(relsData).first { $0.type.hasSuffix("/notesSlide") }?.target
     }
 
+    /// Ordem real dos slides na apresentação: a lista `<p:sldIdLst>` de `ppt/presentation.xml`,
+    /// resolvida por `ppt/_rels/presentation.xml.rels`. Devolve nomes de arquivo (`slide7.xml`).
+    /// Os nomes dos arquivos não mudam quando os slides são reordenados no PowerPoint, então a
+    /// ordem pelo número do arquivo pode estar errada. Vazio se não der para ler.
+    public static func presentationSlideOrder(presentationXML: Data, relsXML: Data) -> [String] {
+        let ids = SlideIdListParser().parse(presentationXML)
+        let rels = RelsParser().parse(relsXML)
+        var byId: [String: String] = [:]
+        for rel in rels where rel.type.hasSuffix("/slide") { byId[rel.id] = (rel.target as NSString).lastPathComponent }
+        let ordered = ids.compactMap { byId[$0] }
+        return ordered.count == ids.count ? ordered : []
+    }
+
     /// Ordena nomes como `slide10.xml`, `slide2.xml` pelo número.
     public static func sortedSlideFiles(_ names: [String]) -> [String] {
         names.compactMap { name -> (Int, String)? in
@@ -140,7 +153,7 @@ private final class DrawingMLTextParser: NSObject, XMLParserDelegate {
 }
 
 private final class RelsParser: NSObject, XMLParserDelegate {
-    struct Relationship { let type: String; let target: String }
+    struct Relationship { let id: String; let type: String; let target: String }
     private var rels: [Relationship] = []
 
     func parse(_ data: Data) -> [Relationship] {
@@ -153,8 +166,34 @@ private final class RelsParser: NSObject, XMLParserDelegate {
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                 qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
         if elementName.hasSuffix("Relationship"), let type = attributeDict["Type"], let target = attributeDict["Target"] {
-            rels.append(Relationship(type: type, target: target))
+            rels.append(Relationship(id: attributeDict["Id"] ?? "", type: type, target: target))
         }
+    }
+}
+
+/// `r:id` de cada `<p:sldId>` dentro de `<p:sldIdLst>`, em ordem.
+private final class SlideIdListParser: NSObject, XMLParserDelegate {
+    private var ids: [String] = []
+    private var inList = false
+
+    func parse(_ data: Data) -> [String] {
+        let parser = XMLParser(data: data)
+        parser.delegate = self
+        parser.parse()
+        return ids
+    }
+
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+                qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        if elementName.hasSuffix("sldIdLst") { inList = true }
+        else if inList, elementName.hasSuffix("sldId"),
+                let rid = attributeDict.first(where: { $0.key == "r:id" || $0.key.hasSuffix(":id") })?.value {
+            ids.append(rid)
+        }
+    }
+
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        if elementName.hasSuffix("sldIdLst") { inList = false }
     }
 }
 

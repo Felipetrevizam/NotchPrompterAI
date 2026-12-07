@@ -42,6 +42,13 @@ extension PrompterViewModel {
         }
         micTranscriber.onError = { [weak self] message in self?.followStatus = message }
         micSource.onLevel = { [weak self] level in self?.micLevel = level }
+        micSource.onLost = { [weak self] error in
+            guard let self, self.followSpeech else { return }
+            NSLog("[follow] microfone perdido: %@", error.localizedDescription)
+            self.micTranscriber.stop()
+            self.followIssue = .noMicrophone
+            self.followSpeech = false
+        }
         micTranscriber.onStopped = { [weak self] issue in
             guard let self else { return }
             self.followIssue = issue
@@ -214,5 +221,43 @@ extension PrompterViewModel {
         guard let marker = ScriptMarkers.previous(before: characterAtReadingLine, in: scriptBaseText) else { return nil }
         jump(toCharacter: speechStart(ofMarkerAt: marker.offset))
         return marker.number
+    }
+
+    // MARK: Botão de escutar (painel lateral e barra)
+
+    enum ListenState { case off, starting, listening, problem }
+
+    var listenState: ListenState {
+        if followSpeech { return followStatus.hasPrefix("Ouvindo") ? .listening : .starting }
+        return followIssue == nil ? .off : .problem
+    }
+
+    /// Texto da dica do botão de escutar, com o motivo quando há um problema.
+    var listenHelp: String {
+        switch listenState {
+        case .off: return "Seguir minha fala"
+        case .starting: return "Seguir minha fala: \(followStatus.isEmpty ? "ligando…" : followStatus) Clique para desligar."
+        case .listening: return "Seguir minha fala: \(followStatus). Clique para desligar."
+        case .problem:
+            let issue = followIssue?.message ?? ""
+            return "Seguir minha fala: \(issue) " + (followIssue?.settingsURL != nil
+                ? "Clique para abrir os Ajustes do Sistema; depois clique de novo para tentar."
+                : "Clique para tentar de novo.")
+        }
+    }
+
+    /// Mesmo comportamento no painel, na barra e no menu: liga/desliga; com problema, abre os
+    /// Ajustes do Sistema certos (ou tenta de novo, se não houver ajuste a fazer).
+    func listenButtonTapped() {
+        if !followSpeech, let issue = followIssue {
+            followIssue = nil
+            if let url = issue.settingsURL {
+                NSWorkspace.shared.open(url)
+            } else {
+                followSpeech = true
+            }
+            return
+        }
+        followSpeech.toggle()
     }
 }

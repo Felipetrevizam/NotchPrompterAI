@@ -63,6 +63,7 @@ class PrompterHostingView: NSView {
 
         let contentView = PrompterContentView(
             viewModel: viewModel,
+            scroll: viewModel.scrollPosition,
             contentHeight: contentHeight
         )
         hostingView = NSHostingView(rootView: contentView)
@@ -84,6 +85,7 @@ class PrompterHostingView: NSView {
     func updateContent() {
         let contentView = PrompterContentView(
             viewModel: viewModel,
+            scroll: viewModel.scrollPosition,
             contentHeight: $contentHeight
         )
         hostingView.rootView = contentView
@@ -162,6 +164,8 @@ class PrompterHostingView: NSView {
 // MARK: - Content View (SwiftUI)
 struct PrompterContentView: View {
     @ObservedObject var viewModel: PrompterViewModel
+    /// Redesenha o texto a cada quadro da rolagem.
+    @ObservedObject var scroll: ScrollPosition
     @Binding var contentHeight: CGFloat
     @State private var showControls = false
 
@@ -169,7 +173,7 @@ struct PrompterContentView: View {
         ZStack {
             viewModel.prompterTheme.backgroundColor.opacity(viewModel.opacity)
             // Texto do roteiro, diagramado e posicionado pelo view model (ScriptLayout.swift).
-            ScriptViewport(viewModel: viewModel)
+            ScriptViewport(viewModel: viewModel, offset: scroll.offset)
                 .allowsHitTesting(false)
 
             // Fade overlays

@@ -153,6 +153,10 @@ struct SidePanelView: View {
                 PanelButton("arrow.up.to.line", "Ir ao início do roteiro (⌘↑)") { viewModel.goToTop() }
                 PanelButton("arrow.down.to.line", "Ir ao fim do roteiro (⌘↓)") { viewModel.goToEnd() }
             }
+            GridRow {
+                ListenButton(viewModel: viewModel)
+                    .gridCellColumns(2)
+            }
         }
         }
         .padding(.horizontal, 6)
@@ -170,6 +174,67 @@ struct SidePanelView: View {
         )
         .environment(\.colorScheme, .dark)
         .fixedSize()
+    }
+}
+
+/// Escutar: liga e desliga o "Seguir minha fala". Cinza desligado, verde ouvindo (com um pulso
+/// conforme o nível do microfone), laranja com problema (clicar abre os Ajustes certos).
+private struct ListenButton: View {
+    @ObservedObject var viewModel: PrompterViewModel
+    @State private var pressed = false
+
+    private var state: PrompterViewModel.ListenState { viewModel.listenState }
+
+    private var color: Color {
+        switch state {
+        case .off: return Color.primary.opacity(0.55)
+        case .starting, .listening: return .green
+        case .problem: return .orange
+        }
+    }
+
+    private var symbol: String {
+        switch state {
+        case .off: return "mic.slash.fill"
+        case .starting, .listening: return "mic.fill"
+        case .problem: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    var body: some View {
+        let level = state == .listening ? CGFloat(viewModel.micLevel) : 0
+        ZStack {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color.white.opacity(pressed ? 0.28 : 0.08))
+            if state == .listening || state == .starting {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color.green.opacity(0.12 + 0.30 * level))
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color.green.opacity(0.35 + 0.5 * level), lineWidth: 1 + 2 * level)
+            } else if state == .problem {
+                RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.18))
+            }
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(color)
+                .scaleEffect(1 + 0.12 * level)
+                .opacity(state == .starting ? 0.6 : 1)
+        }
+        .frame(width: 77, height: 36)
+        .animation(.easeOut(duration: 0.12), value: level)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in pressed = true }
+                .onEnded { _ in
+                    pressed = false
+                    viewModel.listenButtonTapped()
+                }
+        )
+        .help(viewModel.listenHelp)
+        .accessibilityLabel("Seguir minha fala")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { viewModel.listenButtonTapped() }
     }
 }
 

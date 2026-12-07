@@ -237,6 +237,8 @@ final class ScriptLayout {
 /// Mostra o roteiro dentro do prompter, deslocado por `offset`. Redesenha só a janela visível.
 struct ScriptViewport: NSViewRepresentable {
     @ObservedObject var viewModel: PrompterViewModel
+    /// Só para o SwiftUI chamar `updateNSView` quando a rolagem muda.
+    var offset: CGFloat
 
     func makeNSView(context: Context) -> ViewportView {
         let view = ViewportView()

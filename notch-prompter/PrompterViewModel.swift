@@ -36,7 +36,13 @@ final class PrompterViewModel: ObservableObject {
     Let’s continue pushing boundaries and striving for excellence.
     """
     @Published var isPlaying: Bool = false
-    @Published var offset: CGFloat = 0
+    /// Posição da rolagem. Fica num objeto à parte porque muda a cada quadro: assim só o texto
+    /// do prompter é redesenhado, e não as Ajustes, a barra, o painel e o menu (que observam o view model).
+    let scrollPosition = ScrollPosition()
+    var offset: CGFloat {
+        get { scrollPosition.offset }
+        set { scrollPosition.offset = newValue }
+    }
     @Published var speed: Double = 12.0
     @Published var fontSize: Double = 10.0
     @Published var lineHeight: Double = 8.0
@@ -598,6 +604,11 @@ final class PrompterViewModel: ObservableObject {
         }
     }
 }
+/// Posição da rolagem do prompter (ver `PrompterViewModel.offset`).
+final class ScrollPosition: ObservableObject {
+    @Published var offset: CGFloat = 0
+}
+
 // MARK: - Font.Design Extension for UserDefaults
 extension Font.Design: @retroactive RawRepresentable {
     public init?(rawValue: String) {
@@ -701,9 +712,9 @@ enum PrompterHorizontalAlignment: String, CaseIterable {
 
     var icon: String {
         switch self {
-        case .left: return "arrow.left.line"
-        case .center: return "arrow.left.right"
-        case .right: return "arrow.right.line"
+        case .left: return "arrow.left.to.line"
+        case .center: return "arrow.left.and.right"
+        case .right: return "arrow.right.to.line"
         }
     }
 }

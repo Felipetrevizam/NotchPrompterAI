@@ -6,8 +6,10 @@ import Speech
 struct FollowStatusView: View {
     @ObservedObject var viewModel: PrompterViewModel
     @State private var simulated = ""
-    @State private var micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
-    @State private var speechStatus = SFSpeechRecognizer.authorizationStatus()
+    // Lidos no onAppear: o valor inicial de um @State é recalculado a cada vez que a view é
+    // recriada, e cada leitura é uma consulta ao TCC (dezenas por segundo com as Ajustes abertas).
+    @State private var micStatus: AVAuthorizationStatus = .notDetermined
+    @State private var speechStatus: SFSpeechRecognizerAuthorizationStatus = .notDetermined
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
