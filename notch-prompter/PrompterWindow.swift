@@ -87,6 +87,8 @@ final class PrompterWindow {
         updateScreenRecordingVisibility(viewModel.hideFromScreenRecording)
     }
 
+    var nsWindow: NSWindow { window }
+
     func show() {
         guard let screen = getSelectedScreen() else {
             window.center()

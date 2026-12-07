@@ -36,6 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let viewModel = PrompterViewModel()
     private var prompterWindow: PrompterWindow!
     private var toolbarWindow: ToolbarWindow!
+    private var sidePanelWindow: SidePanelWindow!
+    private var keyMonitor: Any?
     private var controlServer: ControlServer!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -43,6 +45,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         toolbarWindow = ToolbarWindow(viewModel: viewModel) { [weak self] in
             self?.prompterWindow.restingFrame ?? .zero
         }
+        sidePanelWindow = SidePanelWindow(viewModel: viewModel) { [weak self] in
+            self?.prompterWindow.restingFrame ?? .zero
+        }
+        // Atalhos locais (com o app em foco e fora de campos de texto): os mesmos do painel lateral.
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.viewModel.handleLocalKey(event) else { return event }
+            return nil
+        }
+        ScrollSelfTest.prompterWindow = prompterWindow.nsWindow
+        ScrollSelfTest.sidePanelWindow = sidePanelWindow.nsWindow
+        ScrollSelfTest.runIfRequested(viewModel)
         controlServer = ControlServer(viewModel: viewModel)
         controlServer.start()
         NSApp.setActivationPolicy(.accessory)
@@ -96,6 +109,10 @@ struct MenuContent: View {
         Toggle("Sincronizar com o slide (PowerPoint/Keynote)", isOn: $viewModel.slideSyncEnabled)
 
         Toggle("Barra de ferramentas", isOn: $viewModel.showToolbar)
+
+        Toggle("Painel lateral", isOn: $viewModel.showSidePanel)
+
+        Toggle("Mostrar [comentários]", isOn: $viewModel.showAnnotations)
 
         Button("Importar apresentação…") {
             viewModel.chooseAndImportPresentation()

@@ -62,6 +62,32 @@ final class PrompterViewModel: ObservableObject {
     @Published var speedIncrement: Double = 2.0
     @Published var manualScrollAmount: Double = 50.0
     @Published var opacity: Double = 1.0
+    /// Mostrar os comentários entre colchetes ([Slide N], [pausa], [notas]). Desligado: só o texto a ler.
+    @Published var showAnnotations: Bool = UserDefaults.standard.object(forKey: "PrompterShowAnnotations") as? Bool ?? true
+    /// Sensibilidade da roda do mouse/trackpad (1 = uma linha por clique da roda).
+    @Published var scrollSensitivity: Double = {
+        let v = UserDefaults.standard.double(forKey: "PrompterScrollSensitivity")
+        return v == 0 ? 1.0 : v
+    }()
+    /// Painel lateral de navegação, ao lado do prompter.
+    @Published var showSidePanel: Bool = UserDefaults.standard.object(forKey: "PrompterShowSidePanel") as? Bool ?? true
+    @Published var sidePanelOnLeft: Bool = UserDefaults.standard.bool(forKey: "PrompterSidePanelOnLeft")
+
+    // MARK: Rolagem e diagramação (PrompterNavigation.swift)
+    let scriptLayout = ScriptLayout()
+    var layoutScript = ""
+    var viewportWidth: CGFloat = 0
+    var viewportHeight: CGFloat = 0
+    /// Fim da animação de rolagem em curso.
+    var scrollTarget: CGFloat?
+    /// Offset a aplicar no próximo quadro (depois de uma nova diagramação).
+    var pendingOffset: CGFloat?
+    /// Até quando o "Seguir minha fala" espera, depois de uma rolagem manual.
+    var followHoldUntil: CFTimeInterval?
+    var paragraphCache: (script: String, starts: [Int])?
+    /// Roteiro com que o alinhador foi montado.
+    var alignerScript = ""
+    private var lastFrame: CFTimeInterval?
 
     // MARK: Seguir a fala
     /// Nome da reunião/apresentação do roteiro atual (definido pelo MCP ou pela importação).
@@ -99,7 +125,7 @@ final class PrompterViewModel: ObservableObject {
     // MARK: Reunião
     let meeting = MeetingAssistant()
 
-    /// Altura do conteúdo do prompter, medida pela view (para parar no fim).
+    /// Altura do conteúdo do prompter (margem de cima + texto + margem de baixo), da diagramação.
     var contentHeight: CGFloat = 0
     /// Momento da última detecção de voz (ativação por voz).
     private var lastVoiceDetected: CFTimeInterval = 0
@@ -120,6 +146,7 @@ final class PrompterViewModel: ObservableObject {
     private var decreaseSpeedHotKey: HotKey?
     private var scrollUpHotKey: HotKey?
     private var scrollDownHotKey: HotKey?
+    private var extraHotKeys: [HotKey] = []
 
     var audioMonitor: AudioMonitor?
     @Published var showMicrophoneAlert: Bool = false
@@ -189,6 +216,18 @@ final class PrompterViewModel: ObservableObject {
             DispatchQueue.main.async { self?.updateSlideSync() }
         }.store(in: &cancellables)
         $showToolbar.dropFirst().sink { UserDefaults.standard.set($0, forKey: "PrompterShowToolbar") }.store(in: &cancellables)
+        $showAnnotations.dropFirst().sink { UserDefaults.standard.set($0, forKey: "PrompterShowAnnotations") }.store(in: &cancellables)
+        $scrollSensitivity.dropFirst().sink { UserDefaults.standard.set($0, forKey: "PrompterScrollSensitivity") }.store(in: &cancellables)
+        $showSidePanel.dropFirst().sink { UserDefaults.standard.set($0, forKey: "PrompterShowSidePanel") }.store(in: &cancellables)
+        $sidePanelOnLeft.dropFirst().sink { UserDefaults.standard.set($0, forKey: "PrompterSidePanelOnLeft") }.store(in: &cancellables)
+        // Roteiro novo: volta ao começo.
+        $text.removeDuplicates().dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.scrollTarget = nil
+                self?.pendingOffset = nil
+                self?.offset = 0
+            }
+        }.store(in: &cancellables)
 
         $enableGlobalKeyboardShortcuts
             .removeDuplicates()
@@ -273,21 +312,23 @@ final class PrompterViewModel: ObservableObject {
     func reset() {
         isPlaying = false
         lastTick = nil
+        scrollTarget = nil
+        pendingOffset = nil
         offset = 0
         resetSpeechPosition()
     }
 
     func scrollBack() {
-        offset = max(0, offset - backScrollAmount)
+        moveLines(-2)
     }
 
     // MARK: Manual Scroll Control
     func scrollUp() {
-        offset = max(0, offset - manualScrollAmount)
+        moveLines(-1)
     }
 
     func scrollDown() {
-        offset += manualScrollAmount
+        moveLines(1)
     }
 
     // MARK: Speed Control
@@ -300,28 +341,13 @@ final class PrompterViewModel: ObservableObject {
     }
 
     private func tick(current: CFTimeInterval) {
-        // Seguir a fala controla o offset por conta própria.
+        // Seguir a fala controla o offset por conta própria (não rola por tempo).
         let voiceActive = voiceActivation && (current - lastVoiceDetected) < voiceHoldSeconds
-        guard (isPlaying || voiceActive) && !followSpeech else {
-            lastTick = nil
-            return
-        }
-
-        let dt: CFTimeInterval
-        if let last = lastTick {
-            dt = min(max(current - last, 0), 0.1) // evita saltos depois de pausas do display link
-        } else {
-            dt = 0
-        }
-        lastTick = current
-
-        offset += CGFloat(speed) * CGFloat(dt)
-
-        // Para no fim do texto.
-        if contentHeight > 0, offset > contentHeight {
-            offset = contentHeight
-            if isPlaying { pause() }
-        }
+        let autoScroll = (isPlaying || voiceActive) && !followSpeech
+        // Evita saltos depois de pausas do display link.
+        let dt = lastFrame.map { min(max(current - $0, 0), 0.1) } ?? 0
+        lastFrame = current
+        advanceScroll(dt: dt, autoScroll: autoScroll, now: current)
     }
 
     // MARK: Global keyboard shortcuts
@@ -342,10 +368,27 @@ final class PrompterViewModel: ObservableObject {
         increaseSpeedHotKey?.keyDownHandler = { [weak self] in self?.increaseSpeed() }
 
         scrollUpHotKey = HotKey(key: .upArrow, modifiers: modifiers)
-        scrollUpHotKey?.keyDownHandler = { [weak self] in self?.scrollUp() }
+        scrollUpHotKey?.keyDownHandler = { [weak self] in self?.moveLines(-1) }
 
         scrollDownHotKey = HotKey(key: .downArrow, modifiers: modifiers)
-        scrollDownHotKey?.keyDownHandler = { [weak self] in self?.scrollDown() }
+        scrollDownHotKey?.keyDownHandler = { [weak self] in self?.moveLines(1) }
+
+        // Os mesmos comandos do painel lateral.
+        func add(_ key: Key, _ mods: NSEvent.ModifierFlags, _ action: @escaping (PrompterViewModel) -> Void) {
+            let hotKey = HotKey(key: key, modifiers: mods)
+            hotKey.keyDownHandler = { [weak self] in if let self { action(self) } }
+            extraHotKeys.append(hotKey)
+        }
+        add(.upArrow, [.control, .option, .shift]) { $0.moveLines(-5) }
+        add(.downArrow, [.control, .option, .shift]) { $0.moveLines(5) }
+        add(.upArrow, [.control, .option, .command]) { $0.moveParagraph(forward: false) }
+        add(.downArrow, [.control, .option, .command]) { $0.moveParagraph(forward: true) }
+        add(.leftBracket, modifiers) { _ = $0.goToPreviousSlide() }
+        add(.rightBracket, modifiers) { _ = $0.goToNextSlide() }
+        add(.zero, modifiers) { $0.goToTop() }
+        add(.c, modifiers) { $0.showAnnotations.toggle() }
+        add(.minus, modifiers) { $0.decreaseFont() }
+        add(.equal, modifiers) { $0.increaseFont() }
     }
 
     private func unregisterGlobalKeyboardShortcuts() {
@@ -355,6 +398,7 @@ final class PrompterViewModel: ObservableObject {
         decreaseSpeedHotKey = nil
         scrollUpHotKey = nil
         scrollDownHotKey = nil
+        extraHotKeys = []
     }
 
     // MARK: Settings persistence

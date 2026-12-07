@@ -438,8 +438,54 @@ struct BehaviorTabView: View {
 
                 Divider()
 
+                Text("Roteiro")
+                    .font(.system(size: 13, weight: .medium))
+
+                Toggle(isOn: $viewModel.showAnnotations) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Mostrar [comentários]")
+                            .font(.system(size: 13))
+                        Text("Desligado, o prompter esconde o que está entre colchetes ([Slide N], [pausa], [notas]) e mostra só o texto a ler")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.checkbox)
+
+                Toggle(isOn: $viewModel.showSidePanel) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Painel lateral de navegação")
+                            .font(.system(size: 13))
+                        Text("Botões grandes ao lado do prompter: linhas, parágrafos, slides, fonte, velocidade e altura")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.checkbox)
+
+                Picker("Lado do painel", selection: $viewModel.sidePanelOnLeft) {
+                    Text("Direita").tag(false)
+                    Text("Esquerda").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .disabled(!viewModel.showSidePanel)
+
+                Divider()
+
                 Text("Mouse Interaction")
                     .font(.system(size: 13, weight: .medium))
+
+                SettingSlider(
+                    label: "Sensibilidade do scroll",
+                    value: $viewModel.scrollSensitivity,
+                    range: 0.2...3,
+                    step: 0.1,
+                    unit: "%",
+                    isPercentage: true
+                )
+                Text("100% = uma linha por clique da roda do mouse. Com \"Seguir minha fala\" ligado, rolar pausa o acompanhamento por 2,5 s; depois ele continua do ponto onde você deixou o texto.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
 
                 Toggle(isOn: $viewModel.pauseOnHover) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -640,7 +686,7 @@ struct LayoutTabView: View {
                         get: { Double(viewModel.prompterHeight) },
                         set: { viewModel.prompterHeight = CGFloat($0) }
                     ),
-                    range: 80...500,
+                    range: 80...700,
                     step: 10,
                     unit: "px"
                 )
@@ -751,6 +797,10 @@ struct KeyboardTabView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
+                Text("Com o app em foco (fora de campos de texto): ↑/↓ linha, ⇧↑/↓ 5 linhas, ⌥↑/↓ parágrafo, [ e ] slide, 0 ou Home início, espaço rolar/pausar, C [comentários], − e = fonte.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+
                 if viewModel.enableGlobalKeyboardShortcuts {
                     Divider()
 
@@ -782,17 +832,13 @@ struct KeyboardTabView: View {
                             shortcut: "⌃ + ⌥ + →"
                         )
 
-                        ShortcutRow(
-                            icon: "arrow.up",
-                            title: "Scroll Up",
-                            shortcut: "⌃ + ⌥ + ↑"
-                        )
-
-                        ShortcutRow(
-                            icon: "arrow.down",
-                            title: "Scroll Down",
-                            shortcut: "⌃ + ⌥ + ↓"
-                        )
+                        ShortcutRow(icon: "arrow.up", title: "Subir / descer 1 linha", shortcut: "⌃ + ⌥ + ↑ / ↓")
+                        ShortcutRow(icon: "chevron.up.2", title: "Subir / descer 5 linhas", shortcut: "⌃ + ⌥ + ⇧ + ↑ / ↓")
+                        ShortcutRow(icon: "arrow.up.to.line", title: "Parágrafo anterior / próximo", shortcut: "⌃ + ⌥ + ⌘ + ↑ / ↓")
+                        ShortcutRow(icon: "forward.frame", title: "Slide anterior / próximo", shortcut: "⌃ + ⌥ + [ / ]")
+                        ShortcutRow(icon: "backward.end", title: "Voltar ao início", shortcut: "⌃ + ⌥ + 0")
+                        ShortcutRow(icon: "text.bubble", title: "Mostrar / esconder [comentários]", shortcut: "⌃ + ⌥ + C")
+                        ShortcutRow(icon: "textformat.size", title: "Fonte menor / maior", shortcut: "⌃ + ⌥ + − / =")
                     }
 
                     Divider()

@@ -57,7 +57,11 @@ enum CoreCases {
         ("preparação: notas e perguntas previstas", meetingPrep),
         ("marcadores [Slide N]", slideMarkers),
         ("socket local: ida e volta", localSocketRoundTrip),
-        ("sincronização de slides", slideSync)
+        ("sincronização de slides", slideSync),
+        ("exibição sem [comentários] e mapa de posições", displayWithoutAnnotations),
+        ("exibição com [comentários]", displayWithAnnotations),
+        ("salto de slide cai na primeira palavra falada", slideSpeechStart),
+        ("parágrafos para navegação", paragraphNavigation)
     ]
 
     static func normalization() throws {
@@ -479,6 +483,68 @@ enum CoreCases {
         let renumbered = "[Slide 5]\nA\n[Slide 6]\nB\n[Slide 7]\nC"
         try checkEqual(SlideSync.decide(s2, previous: nil, script: renumbered),
                        .jump(offset: ScriptMarkers.slideOffsets(in: renumbered)[1].offset))
+    }
+
+    static func displayWithoutAnnotations() throws {
+        let display = ScriptDisplay(script: script, showAnnotations: false)
+        try check(!display.text.contains("["), "sobrou colchete: \(display.text)")
+        try check(display.text.hasPrefix("Bom dia a todos."), "começo: \(display.text.prefix(30))")
+        try check(display.text.contains("trimestre.\nNossa receita"), "linha com [pause] perdeu o texto")
+        try check(display.text.contains("passado.\n\nO principal"), "bloco do slide 2: \(display.text)")
+        try check(!display.text.contains("\n\n\n"), "linhas em branco demais")
+        // Cada palavra do roteiro cai na mesma palavra do texto exibido.
+        let shown = Array(display.text)
+        let original = Array(script)
+        for token in TextNormalizer.tokenize(script) {
+            let d = display.displayOffset(forScript: token.characterOffset)
+            try checkEqual(String(shown[d..<(d + token.characterLength)]),
+                           String(original[token.characterOffset..<(token.characterOffset + token.characterLength)]))
+            try checkEqual(display.scriptOffset(forDisplay: d), token.characterOffset)
+        }
+        // Posições dentro de um comentário vão para o texto seguinte; o fim vai para o fim.
+        let marker = try unwrap(ScriptMarkers.slideOffsets(in: script).dropFirst().first)
+        try check(shown[display.displayOffset(forScript: marker.offset)] == "O", "marcador do slide 2")
+        try checkEqual(display.displayOffset(forScript: original.count + 50), shown.count)
+        try checkEqual(ScriptDisplay(script: "[só nota]\n[outra]", showAnnotations: false).text, "")
+        try checkEqual(ScriptDisplay(script: "a [x] b", showAnnotations: false).text, "a b")
+        try checkEqual(ScriptDisplay(script: "lista [1 sem fim", showAnnotations: false).text, "lista [1 sem fim")
+    }
+
+    static func displayWithAnnotations() throws {
+        let display = ScriptDisplay(script: script, showAnnotations: true)
+        try checkEqual(display.text, script)
+        try checkEqual(display.annotationRanges.count, 4)
+        try checkEqual(display.displayOffset(forScript: 10), 10)
+        // As palavras entre colchetes não entram no alinhador.
+        let words = TextNormalizer.tokenize("[notas: falar devagar] Bom dia [pausa] a todos").map(\.word)
+        try checkEqual(words, ["bom", "dia", "a", "todos"])
+    }
+
+    static func slideSpeechStart() throws {
+        let tokens = TextNormalizer.tokenize(script)
+        let chars = Array(script)
+        for marker in ScriptMarkers.slideOffsets(in: script) {
+            let start = ScriptNavigation.speechStart(ofMarkerAt: marker.offset, in: script, tokens: tokens)
+            try check(start > marker.offset && chars[start] != "[", "slide \(marker.number) caiu em \(start)")
+        }
+        let notes = "[Slide 1]\n[notas: lembrar do gráfico]\n[notas: mais uma]\nTexto falado.\n\n[Slide 2]\n\n[Slide 3]\nFim."
+        let t = TextNormalizer.tokenize(notes)
+        let markers = ScriptMarkers.slideOffsets(in: notes)
+        let first = ScriptNavigation.speechStart(ofMarkerAt: markers[0].offset, in: notes, tokens: t)
+        try check(String(Array(notes)[first..<(first + 5)]) == "Texto", "pulou as notas")
+        // Slide sem fala: fica no marcador, não salta para o slide seguinte.
+        try checkEqual(ScriptNavigation.speechStart(ofMarkerAt: markers[1].offset, in: notes, tokens: t), markers[1].offset)
+    }
+
+    static func paragraphNavigation() throws {
+        let tokens = TextNormalizer.tokenize(script)
+        let starts = ScriptNavigation.paragraphStarts(in: script, tokens: tokens)
+        try checkEqual(starts.count, 3)
+        let chars = Array(script)
+        try check(starts.allSatisfy { chars[$0] != "[" }, "parágrafo começando em comentário")
+        let lines = ScriptNavigation.paragraphStarts(in: "Linha um.\nLinha dois.\n[nota]\nLinha três.",
+                                                     tokens: TextNormalizer.tokenize("Linha um.\nLinha dois.\n[nota]\nLinha três."))
+        try checkEqual(lines.count, 3)
     }
 
     static func unwrap<T>(_ value: T?, file: StaticString = #fileID, line: UInt = #line) throws -> T {
