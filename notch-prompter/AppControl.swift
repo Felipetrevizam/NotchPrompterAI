@@ -210,6 +210,19 @@ extension PrompterViewModel {
         case "slide_sync_off":
             slideSyncEnabled = false
             return "Sincronização com o PowerPoint/Keynote desligada."
+        case "go_to_end":
+            isPrompterVisible = true
+            goToEnd()
+            return "Na última linha do roteiro."
+        case "toggle_side_panel":
+            showSidePanel.toggle()
+            return showSidePanel ? "Painel lateral visível." : "Painel lateral oculto."
+        case "show_comments":
+            showAnnotations = true
+            return "[Comentários] visíveis."
+        case "hide_comments":
+            showAnnotations = false
+            return "[Comentários] escondidos: só o texto a ler."
         case "toggle_toolbar":
             showToolbar.toggle()
             return showToolbar ? "Barra de ferramentas visível." : "Barra de ferramentas oculta."

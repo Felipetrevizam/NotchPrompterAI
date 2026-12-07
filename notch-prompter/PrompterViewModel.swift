@@ -386,6 +386,7 @@ final class PrompterViewModel: ObservableObject {
         add(.leftBracket, modifiers) { _ = $0.goToPreviousSlide() }
         add(.rightBracket, modifiers) { _ = $0.goToNextSlide() }
         add(.zero, modifiers) { $0.goToTop() }
+        add(.e, modifiers) { $0.goToEnd() }
         add(.c, modifiers) { $0.showAnnotations.toggle() }
         add(.minus, modifiers) { $0.decreaseFont() }
         add(.equal, modifiers) { $0.increaseFont() }
