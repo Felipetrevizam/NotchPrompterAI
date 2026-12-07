@@ -212,13 +212,28 @@ final class MicrophoneSource {
                           userInfo: [NSLocalizedDescriptionKey: "Nenhum microfone disponível."])
         }
         input.removeTap(onBus: 0)
+        // O microfone do MacBook entrega 3 canais; o reconhecedor de fala espera mono.
+        // Repassa só o primeiro canal, como um buffer mono na mesma taxa.
+        let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: format.sampleRate,
+                                 channels: 1, interleaved: false)
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            transcriber.append(buffer)
-            self?.reportLevel(buffer)
+            let feed = (format.channelCount > 1 ? mono.flatMap { MicrophoneSource.firstChannel(of: buffer, as: $0) } : nil) ?? buffer
+            transcriber.append(feed)
+            self?.reportLevel(feed)
         }
         engine.prepare()
         try engine.start()
         isRunning = true
+    }
+
+    /// Copia o canal 0 de um buffer (float, não intercalado) para um buffer mono.
+    static func firstChannel(of buffer: AVAudioPCMBuffer, as format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        guard let source = buffer.floatChannelData?[0],
+              let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: buffer.frameLength),
+              let target = out.floatChannelData?[0] else { return nil }
+        out.frameLength = buffer.frameLength
+        target.update(from: source, count: Int(buffer.frameLength))
+        return out
     }
 
     private func reportLevel(_ buffer: AVAudioPCMBuffer) {
@@ -245,12 +260,13 @@ final class MicrophoneSource {
     /// Pede acesso ao microfone. `completion` na main thread.
     static func requestAccess(_ completion: @escaping (Bool) -> Void) {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized: completion(true)
+        // Sempre assíncrono, igual aos outros casos: quem chama não depende de quando a resposta chega.
+        case .authorized: DispatchQueue.main.async { completion(true) }
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .audio) { granted in
                 DispatchQueue.main.async { completion(granted) }
             }
-        default: completion(false)
+        default: DispatchQueue.main.async { completion(false) }
         }
     }
 }
