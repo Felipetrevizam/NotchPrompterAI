@@ -196,10 +196,14 @@ extension PrompterViewModel {
         return starts
     }
 
-    /// Vai à última linha do roteiro, que para na linha de leitura (o offset máximo).
+    /// Vai à última linha de fala do roteiro, na linha de leitura. Se o roteiro termina com
+    /// comentários ([oculto], [fim]), para na última frase a ler, não neles.
     func goToEnd() {
         if isPlaying { pause() }
-        animateScroll(to: maxOffset)
+        ensureAlignerCurrent()
+        let layout = preparedLayout()
+        let target = aligner.tokens.last.map { layout.lineTop(forScriptOffset: $0.characterOffset) } ?? maxOffset
+        animateScroll(to: target)
         noteManualScroll()
     }
 

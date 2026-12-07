@@ -66,6 +66,8 @@ enum ScrollSelfTest {
             check(false, "importar: \(error.localizedDescription)")
         }
         await settle()
+        vm.reset()
+        await settle(0.5)
         let layout = vm.preparedLayout()
         let lineHeight = layout.lineHeight
         note(String(format: "altura da linha %.1f, texto %.1f, offset máximo %.1f", lineHeight, layout.textHeight, vm.maxOffset))
@@ -93,13 +95,13 @@ enum ScrollSelfTest {
         note("no fim, linha de leitura: \(lineAtReading(vm))")
         vm.goToTop(); await settle(1.2)
         vm.goToEnd(); await settle(1.5)
-        check(abs(vm.offset - vm.maxOffset) < 0.6, String(format: "botão fim: offset %.1f de %.1f", vm.offset, vm.maxOffset))
+        check(vm.offset > 0 && vm.offset <= vm.maxOffset + 0.01, String(format: "botão fim: offset %.1f de %.1f", vm.offset, vm.maxOffset))
         vm.goToEnd(); await settle(0.6)
         check(vm.offset <= vm.maxOffset + 0.01, "fim duas vezes não passa do conteúdo")
         check(lineAtReading(vm).contains("perguntas"), "fim mostra a última fala: \"\(lineAtReading(vm))\"")
         vm.perform(action: "reset"); await settle(0.6)
         _ = vm.perform(action: "go_to_end"); await settle(1.5)
-        check(abs(vm.offset - vm.maxOffset) < 0.6, "MCP go_to_end")
+        check(lineAtReading(vm).contains("perguntas"), "MCP go_to_end: \"\(lineAtReading(vm))\"")
         snapshot(prompterWindow, "03-fim")
         for _ in 0..<40 { vm.handleScrollWheel(deltaY: -60, precise: true) }
         await settle(1.2)
@@ -162,6 +164,22 @@ enum ScrollSelfTest {
         snapshot(prompterWindow, "06-mais-alto")
         vm.decreasePrompterHeight(); await settle()
         snapshot(sidePanelWindow, "07-painel")
+
+        // Botão de escutar: problema (laranja), ouvindo de verdade (verde) e desligado.
+        vm.followIssue = .micDenied; await settle(0.5)
+        check(vm.listenState == .problem, "escutar com problema: \(vm.listenState)")
+        snapshot(sidePanelWindow, "08-painel-problema")
+        vm.followIssue = nil
+        vm.listenButtonTapped()
+        for _ in 0..<16 where vm.listenState != .listening { await settle(0.5) }
+        note("escutar ligado: estado \(vm.listenState), \"\(vm.followStatus)\", problema: \(vm.followIssue?.message ?? "nenhum")")
+        check(vm.listenState == .listening || vm.followIssue != nil, "escutar liga ou explica o problema")
+        await settle(2.5)
+        note(String(format: "nível do microfone %.2f", vm.micLevel))
+        snapshot(sidePanelWindow, "09-painel-ouvindo")
+        vm.listenButtonTapped(); await settle(0.8)
+        check(!vm.followSpeech && vm.listenState == .off, "escutar desliga: \(vm.listenState)")
+        snapshot(sidePanelWindow, "10-painel-desligado")
 
         note(failures == 0 ? "TUDO OK" : "\(failures) FALHA(S)")
         try? log.joined(separator: "\n").write(to: dir.appendingPathComponent("relatorio.txt"), atomically: true, encoding: .utf8)

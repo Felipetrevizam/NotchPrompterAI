@@ -61,7 +61,8 @@ enum CoreCases {
         ("exibição sem [comentários] e mapa de posições", displayWithoutAnnotations),
         ("exibição com [comentários]", displayWithAnnotations),
         ("salto de slide cai na primeira palavra falada", slideSpeechStart),
-        ("parágrafos para navegação", paragraphNavigation)
+        ("parágrafos para navegação", paragraphNavigation),
+        ("PPTX: ordem real dos slides (presentation.xml)", pptxPresentationOrder)
     ]
 
     static func normalization() throws {
@@ -545,6 +546,30 @@ enum CoreCases {
         let lines = ScriptNavigation.paragraphStarts(in: "Linha um.\nLinha dois.\n[nota]\nLinha três.",
                                                      tokens: TextNormalizer.tokenize("Linha um.\nLinha dois.\n[nota]\nLinha três."))
         try checkEqual(lines.count, 3)
+    }
+
+    static func pptxPresentationOrder() throws {
+        // Slides reordenados no PowerPoint: o arquivo slide3.xml é o primeiro.
+        let presentation = Data("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>
+          <p:sldIdLst><p:sldId id="258" r:id="rId4"/><p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId3"/></p:sldIdLst>
+        </p:presentation>
+        """.utf8)
+        let rels = Data("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>
+          <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+          <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/>
+          <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide3.xml"/>
+        </Relationships>
+        """.utf8)
+        try checkEqual(OfficeXML.presentationSlideOrder(presentationXML: presentation, relsXML: rels),
+                       ["slide3.xml", "slide1.xml", "slide2.xml"])
+        try checkEqual(OfficeXML.presentationSlideOrder(presentationXML: Data("lixo".utf8), relsXML: rels), [])
     }
 
     static func unwrap<T>(_ value: T?, file: StaticString = #fileID, line: UInt = #line) throws -> T {

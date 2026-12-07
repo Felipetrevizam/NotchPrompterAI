@@ -214,6 +214,13 @@ extension PrompterViewModel {
             isPrompterVisible = true
             goToEnd()
             return "Na última linha do roteiro."
+        case "follow_speech_on":
+            isPrompterVisible = true
+            followSpeech = true
+            return "Seguir minha fala: ligando (o macOS pode pedir permissão de microfone e de reconhecimento de fala). Veja o resultado em get_status."
+        case "follow_speech_off":
+            followSpeech = false
+            return "Seguir minha fala desligado."
         case "toggle_side_panel":
             showSidePanel.toggle()
             return showSidePanel ? "Painel lateral visível." : "Painel lateral oculto."

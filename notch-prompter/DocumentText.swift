@@ -38,12 +38,24 @@ enum DocumentText {
         return try body(dir)
     }
 
+    /// Arquivos dos slides na ordem da apresentação (ou pelo número do arquivo, se não der para ler).
+    static func slideFiles(in dir: URL) -> [String] {
+        let slidesDir = dir.appendingPathComponent("ppt/slides")
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: slidesDir.path)) ?? []
+        if let presentation = try? Data(contentsOf: dir.appendingPathComponent("ppt/presentation.xml")),
+           let rels = try? Data(contentsOf: dir.appendingPathComponent("ppt/_rels/presentation.xml.rels")) {
+            let ordered = OfficeXML.presentationSlideOrder(presentationXML: presentation, relsXML: rels)
+                .filter { names.contains($0) }
+            if !ordered.isEmpty { return ordered }
+        }
+        return OfficeXML.sortedSlideFiles(names)
+    }
+
     /// Slides de um PPTX, em ordem: notas do orador (placeholder body) ou, sem notas, o texto do slide.
     static func pptxSlides(_ url: URL, preferNotes: Bool = true) throws -> [(number: Int, text: String)] {
         try withUnzipped(url) { dir in
             let slidesDir = dir.appendingPathComponent("ppt/slides")
-            let names = (try? FileManager.default.contentsOfDirectory(atPath: slidesDir.path)) ?? []
-            let ordered = OfficeXML.sortedSlideFiles(names)
+            let ordered = slideFiles(in: dir)
             var result: [(Int, String)] = []
             for (index, name) in ordered.enumerated() {
                 let slideURL = slidesDir.appendingPathComponent(name)
@@ -72,9 +84,8 @@ enum DocumentText {
     static func pptxFullText(_ url: URL) throws -> String {
         try withUnzipped(url) { dir in
             let slidesDir = dir.appendingPathComponent("ppt/slides")
-            let names = (try? FileManager.default.contentsOfDirectory(atPath: slidesDir.path)) ?? []
             var parts: [String] = []
-            for (index, name) in OfficeXML.sortedSlideFiles(names).enumerated() {
+            for (index, name) in slideFiles(in: dir).enumerated() {
                 var part = "[Slide \(index + 1)]\n"
                 if let data = try? Data(contentsOf: slidesDir.appendingPathComponent(name)) {
                     part += OfficeXML.slideText(data)

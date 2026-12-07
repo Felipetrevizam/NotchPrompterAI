@@ -171,17 +171,19 @@ struct ToolbarView: View {
             divider
 
             Button {
-                viewModel.followSpeech.toggle()
+                viewModel.listenButtonTapped()
             } label: {
                 HStack(spacing: 3) {
-                    Image(systemName: viewModel.followSpeech ? "mic.fill" : "mic")
+                    Image(systemName: viewModel.listenState == .problem ? "mic.slash.fill"
+                          : (viewModel.followSpeech ? "mic.fill" : "mic"))
                     if viewModel.followSpeech { LevelBar(level: viewModel.micLevel) }
                 }
                 .frame(minWidth: 24, minHeight: 24)
-                .foregroundStyle(viewModel.followSpeech ? Color.green : Color.primary)
+                .foregroundStyle(viewModel.listenState == .problem ? Color.orange
+                                 : (viewModel.followSpeech ? Color.green : Color.primary))
             }
             .buttonStyle(.plain)
-            .help(viewModel.followSpeech ? "Parar de seguir a sua fala" : "Seguir a minha fala")
+            .help(viewModel.listenHelp)
 
             icon(meeting.isListening ? "ear.fill" : "ear",
                  help: meeting.isListening ? "Parar de ouvir a reunião" : "Ouvir a reunião",

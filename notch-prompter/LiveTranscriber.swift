@@ -201,10 +201,42 @@ final class MicrophoneSource {
     private(set) var isRunning = false
     /// Nível do microfone (0…1), na main thread, ~10 vezes por segundo.
     var onLevel: ((Float) -> Void)?
+    /// O microfone mudou (fone conectado ou desconectado) e não deu para voltar a ouvir. Main thread.
+    var onLost: ((Error) -> Void)?
     private var lastLevelReport: CFTimeInterval = 0
+    private weak var transcriber: LiveTranscriber?
+    private var configObserver: NSObjectProtocol?
+
+    init() {
+        // Trocar o microfone padrão (AirPods, fone USB) para o AVAudioEngine em silêncio.
+        // Sem isto, "Seguir minha fala" continuava ligado sem ouvir nada.
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            self?.restartAfterDeviceChange()
+        }
+    }
+
+    deinit {
+        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+    }
+
+    private var lastStart: CFTimeInterval = 0
+
+    private func restartAfterDeviceChange() {
+        // Ignora o aviso que o próprio start pode gerar (evita reabrir em loop).
+        guard isRunning, let transcriber, CACurrentMediaTime() - lastStart > 1 else { return }
+        NSLog("[follow] microfone mudou; reabrindo")
+        do {
+            try start(feeding: transcriber)
+        } catch {
+            isRunning = false
+            onLost?(error)
+        }
+    }
 
     func start(feeding transcriber: LiveTranscriber) throws {
         stop()
+        self.transcriber = transcriber
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
@@ -222,6 +254,7 @@ final class MicrophoneSource {
             self?.reportLevel(feed)
         }
         engine.prepare()
+        lastStart = CACurrentMediaTime()
         try engine.start()
         isRunning = true
     }
