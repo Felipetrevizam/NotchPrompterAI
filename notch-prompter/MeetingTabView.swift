@@ -4,6 +4,7 @@ import PrompterCore
 // MARK: - Aba Reunião
 struct MeetingTabView: View {
     @ObservedObject var meeting: MeetingAssistant
+    @ObservedObject var recorder: QuestionRecorder
     @State private var typedQuestion = ""
     @State private var apiKeyInput = ""
     private let locales = ["pt-BR", "pt-PT", "en-US", "en-GB", "es-ES", "es-MX", "fr-FR", "de-DE", "it-IT"]
@@ -53,6 +54,8 @@ struct MeetingTabView: View {
                     .help("Quando chega uma resposta, o prompter mostra a pergunta e a resposta no lugar do roteiro (o roteiro volta à mesma posição pelo botão de respostas, pela tecla R ou por ⌃⌥R)")
                     .toggleStyle(.checkbox)
                     .font(.system(size: 12))
+
+                QuestionCaptureSettings(recorder: recorder)
 
                 // Pergunta digitada
                 HStack {
@@ -367,5 +370,46 @@ private struct AnswerCard: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+    }
+}
+
+/// Ajustes do botão de microfone que grava a pergunta (painel lateral, barra, ⌃⌥Q).
+private struct QuestionCaptureSettings: View {
+    @ObservedObject var recorder: QuestionRecorder
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Gravar a pergunta (microfone do painel, ⌃⌥Q)")
+                .font(.system(size: 13, weight: .medium))
+            Picker("Ouvir de", selection: $recorder.source) {
+                ForEach(QuestionSource.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 320)
+            .disabled(recorder.isActive)
+            Text(recorder.source == .microphone
+                 ? "O microfone ouve a sala. Numa reunião online com caixas de som, ele também capta a sua voz e o eco; o melhor é usar fone de ouvido e \"Áudio da reunião\"."
+                 : "Grava o som que sai do Mac (Teams, Meet, Zoom). Precisa da permissão de Gravação de Tela e Áudio do Sistema.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Toggle("Parar sozinho depois de silêncio", isOn: $recorder.autoStop)
+                    .toggleStyle(.checkbox)
+                Slider(value: $recorder.silenceSeconds, in: 0.8...4, step: 0.1)
+                    .frame(width: 120)
+                    .disabled(!recorder.autoStop)
+                Text(String(format: "%.1f s", recorder.silenceSeconds))
+                    .font(.system(size: 11, design: .monospaced))
+                    .frame(width: 42, alignment: .leading)
+            }
+            .font(.system(size: 12))
+            Toggle("Enviar a pergunta sem confirmar", isOn: $recorder.sendWithoutConfirm)
+                .toggleStyle(.checkbox)
+                .font(.system(size: 12))
+                .help("Desligado: a pergunta transcrita aparece no campo da barra para conferir ou corrigir antes de teclar Enter.")
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
     }
 }

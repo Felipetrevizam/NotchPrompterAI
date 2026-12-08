@@ -41,9 +41,21 @@ extension PrompterViewModel {
             self.meeting.addTranscriptLine(text, speaker: .me)
         }
         micTranscriber.onError = { [weak self] message in self?.followStatus = message }
-        micSource.onLevel = { [weak self] level in self?.micLevel = level }
+        micSource.onLevel = { [weak self] level in
+            guard let self else { return }
+            if self.questionRecorder.usesMicrophone {
+                self.questionRecorder.level = level
+            } else {
+                self.micLevel = level
+            }
+        }
         micSource.onLost = { [weak self] error in
-            guard let self, self.followSpeech else { return }
+            guard let self else { return }
+            if self.questionRecorder.usesMicrophone {
+                self.questionRecorder.fail(.transcriber(.noMicrophone))
+                return
+            }
+            guard self.followSpeech else { return }
             NSLog("[follow] microfone perdido: %@", error.localizedDescription)
             self.micTranscriber.stop()
             self.followIssue = .noMicrophone
@@ -101,7 +113,13 @@ extension PrompterViewModel {
         wordsSinceAdvance = 0
     }
 
-    private func startFollowing() {
+    func startFollowing() {
+        // Gravando a pergunta pelo microfone: retoma quando a gravação acabar (um microfone só).
+        if questionRecorder.usesMicrophone {
+            followPausedForQuestion = true
+            followStatus = "Pausado enquanto grava a pergunta"
+            return
+        }
         // Seguir a fala substitui a rolagem por tempo e a ativação por voz.
         pause()
         voiceActivation = false
@@ -112,8 +130,8 @@ extension PrompterViewModel {
 
         MicrophoneSource.requestAccess { [weak self] micGranted in
             guard let self else { return }
-            guard self.followSpeech else {
-                self.followStatus = ""
+            guard self.followSpeech, !self.questionRecorder.usesMicrophone else {
+                if !self.followSpeech { self.followStatus = "" }
                 return
             }
             guard micGranted else {
@@ -123,8 +141,8 @@ extension PrompterViewModel {
             }
             self.followStatus = "Microfone liberado; verificando o reconhecimento de fala…"
             LiveTranscriber.requestAuthorization { speechGranted in
-                guard self.followSpeech else {
-                    self.followStatus = ""
+                guard self.followSpeech, !self.questionRecorder.usesMicrophone else {
+                    if !self.followSpeech { self.followStatus = "" }
                     return
                 }
                 guard speechGranted else {
@@ -152,9 +170,10 @@ extension PrompterViewModel {
         }
     }
 
-    private func stopFollowing() {
+    func stopFollowing() {
         micLevel = 0
-        micSource.stop()
+        // O microfone pode estar gravando a pergunta: aí só a transcrição da fala para.
+        if !questionRecorder.usesMicrophone { micSource.stop() }
         micTranscriber.stop()
         followStatus = ""
     }

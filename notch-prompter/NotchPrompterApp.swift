@@ -55,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         ScrollSelfTest.prompterWindow = prompterWindow.nsWindow
         ScrollSelfTest.sidePanelWindow = sidePanelWindow.nsWindow
+        ScrollSelfTest.toolbarWindow = toolbarWindow.nsWindow
         ScrollSelfTest.runIfRequested(viewModel)
         controlServer = ControlServer(viewModel: viewModel)
         controlServer.start()
@@ -105,6 +106,10 @@ struct MenuContent: View {
         Button("Próximo slide") { _ = viewModel.goToNextSlide() }
 
         Toggle("Seguir minha fala", isOn: $viewModel.followSpeech)
+
+        Button(viewModel.questionRecorder.isActive ? "Parar e enviar a pergunta" : "Gravar a pergunta") {
+            viewModel.questionButtonTapped()
+        }
 
         Toggle("Sincronizar com o slide (PowerPoint/Keynote)", isOn: $viewModel.slideSyncEnabled)
 

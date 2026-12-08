@@ -8,9 +8,26 @@ import PrompterCore
 enum ScrollSelfTest {
     static weak var prompterWindow: NSWindow?
     static weak var sidePanelWindow: NSWindow?
+    static weak var toolbarWindow: NSWindow?
 
     static func runIfRequested(_ vm: PrompterViewModel) {
         let args = ProcessInfo.processInfo.arguments
+        if args.contains("--self-test-capture-follow") {
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                await runCaptureFollowLoop(vm)
+            }
+            return
+        }
+        if let i = args.firstIndex(of: "--self-test-capture"), i + 2 < args.count {
+            let deck = URL(fileURLWithPath: args[i + 1])
+            let folder = URL(fileURLWithPath: args[i + 2], isDirectory: true)
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                await runCapture(vm, deck: deck, folder: folder)
+            }
+            return
+        }
         if let i = args.firstIndex(of: "--self-test-answers"), i + 2 < args.count {
             let deck = URL(fileURLWithPath: args[i + 1])
             let folder = URL(fileURLWithPath: args[i + 2], isDirectory: true)
@@ -291,6 +308,247 @@ enum ScrollSelfTest {
 
         note(failures == 0 ? "TUDO OK" : "\(failures) FALHA(S)")
         try? log.joined(separator: "\n").write(to: dir.appendingPathComponent("relatorio-respostas.txt"), atomically: true, encoding: .utf8)
+        if args.contains("--quit-after-test") { NSApp.terminate(nil) }
+    }
+
+    // MARK: Gravar a pergunta
+
+    /// Fala `text` pelas caixas de som com uma voz pt-BR (como alguém da banca).
+    private static func speak(_ text: String) async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+            p.arguments = ["-v", "Luciana", "-r", "170", text]
+            p.terminationHandler = { _ in done.resume() }
+            do { try p.run() } catch { done.resume() }
+        }
+    }
+
+    private static func waitAnswer(_ vm: PrompterViewModel, _ tag: String) async -> MeetingAssistant.Answer? {
+        var snapped = false
+        for _ in 0..<160 {
+            await settle(0.5)
+            if !snapped, vm.questionButtonState == .answering {
+                snapped = true
+                snapshot(sidePanelWindow, "\(tag)-painel-respondendo")
+                snapshot(prompterWindow, "\(tag)-prompter-respondendo")
+            }
+            if vm.meeting.answers.first?.isStreaming == false { break }
+        }
+        let a = vm.meeting.answers.first
+        note("\(tag) pergunta=\"\(a?.question ?? "-")\" aviso=\(a?.warning ?? "-") resposta=\(a?.text.prefix(220) ?? "")")
+        return a
+    }
+
+    /// Grava uma pergunta falada pelo `say`: confere a transcrição ao vivo, a parada e o envio.
+    private static func recordSpoken(_ vm: PrompterViewModel, _ text: String, tag: String,
+                                     clickStop: Bool, expectLive: Bool = true) async -> Bool {
+        let recorder = vm.questionRecorder
+        vm.questionButtonTapped()
+        for _ in 0..<20 where recorder.phase != .recording { await settle(0.25) }
+        check(recorder.phase == .recording, "\(tag): botão começa a gravar (\(recorder.phase))")
+        check(vm.answerMode && vm.answerDisplayText.hasPrefix("Ouvindo a pergunta"), "\(tag): prompter mostra Ouvindo a pergunta…")
+        snapshot(sidePanelWindow, "\(tag)-painel-gravando")
+        snapshot(prompterWindow, "\(tag)-prompter-ouvindo")
+        var maxLevel: Float = 0
+        var liveSnap = false
+        let flag = SpeakFlag()
+        let speaking = Task { await speak(text); flag.done = true }
+        while !flag.done {
+            await settle(0.2)
+            maxLevel = max(maxLevel, recorder.level)
+            if !liveSnap, recorder.transcript.split(separator: " ").count >= 3 {
+                liveSnap = true
+                note("\(tag): ao vivo \"\(recorder.transcript)\"")
+                snapshot(prompterWindow, "\(tag)-prompter-ao-vivo")
+                snapshot(sidePanelWindow, "\(tag)-painel-gravando-nivel")
+            }
+            if !clickStop, recorder.phase != .recording { break }
+        }
+        await speaking.value
+        if expectLive { check(liveSnap, "\(tag): transcrição ao vivo no prompter") }
+        note(String(format: "%@: nível máximo %.2f", tag, maxLevel))
+        if clickStop {
+            await settle(0.6)
+            check(recorder.phase == .recording, "\(tag): sem parada automática, continua gravando")
+            vm.questionButtonTapped()
+        } else {
+            for _ in 0..<60 where recorder.isActive { await settle(0.25) }
+        }
+        await settle(0.3)
+        note("\(tag): trechos " + recorder.events.suffix(14).joined(separator: " | ")
+             + " · buffers \(recorder.transcriber.appendedBuffers), respostas \(recorder.transcriber.recognitionCallbacks)")
+        note("\(tag): parou por \(recorder.lastStopReason); fase \(recorder.phase); texto \"\(recorder.transcript)\"")
+        check(recorder.lastStopReason == (clickStop ? "clique" : "silêncio"), "\(tag): parou por \(clickStop ? "clique" : "silêncio")")
+        return liveSnap
+    }
+
+    private final class SpeakFlag { var done = false }
+
+    /// `--self-test-capture <deck.pptx> <pasta>`: grava perguntas reais faladas pelo `say` nas
+    /// caixas de som, com parada por silêncio e por clique, confirmação, resposta no prompter,
+    /// volta ao roteiro, pausa do "Seguir minha fala" e os estados do botão.
+    static func runCapture(_ vm: PrompterViewModel, deck: URL, folder: URL) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let meeting = vm.meeting
+        let recorder = vm.questionRecorder
+        vm.slideSyncEnabled = false
+        vm.showAnnotations = true
+        vm.fontSize = 14
+        vm.prompterHeight = 150
+        meeting.showAnswerInPrompter = true
+        meeting.provider = .claudeCode
+        meeting.locale = "pt-BR"
+        recorder.source = .microphone
+        recorder.autoStop = true
+        recorder.silenceSeconds = 1.5
+        recorder.sendWithoutConfirm = true
+        do { note(try await vm.importPresentation(from: deck)) } catch { check(false, "importar: \(error)") }
+        meeting.setKnowledgeFolder(folder)
+        await settle(4)
+        vm.moveLines(9); await settle(1)
+        let scriptOffset = vm.offset
+        let scriptLine = lineAtReading(vm)
+        note(String(format: "roteiro na linha \"%@\" (offset %.1f)", scriptLine, scriptOffset))
+
+        // Seguir minha fala ligado antes: deve pausar e voltar.
+        vm.followSpeech = true
+        for _ in 0..<20 where vm.listenState != .listening { await settle(0.5) }
+        check(vm.listenState == .listening, "seguir minha fala ligado: \(vm.followStatus)")
+        check(vm.questionButtonState == .ready, "botão pronto (cinza)")
+        snapshot(sidePanelWindow, "q0-painel-pronto")
+        snapshot(toolbarWindow, "q0-barra")
+
+        // 1) Parada por silêncio, envio automático.
+        let ok1 = await recordSpoken(vm, "Professor, quanto caíram as paradas não planejadas no projeto piloto?",
+                                     tag: "q1", clickStop: false)
+        _ = ok1
+        let a1 = await waitAnswer(vm, "q1")
+        check(a1.map { $0.question.lowercased().contains("parada") || $0.question.lowercased().contains("planejad") } == true,
+              "q1: pergunta transcrita foi enviada")
+        check(a1?.warning == nil && a1?.text.contains("32") == true, "q1: resposta usa a base (32%)")
+        snapshot(prompterWindow, "q1-prompter-resposta")
+        for _ in 0..<16 where vm.listenState != .listening { await settle(0.5) }
+        check(vm.followSpeech && vm.listenState == .listening && !vm.followPausedForQuestion,
+              "seguir minha fala voltou: \(vm.followStatus)")
+
+        // Durante a gravação, o seguir fica pausado (verificado no início da próxima gravação).
+        // 2) Parada por clique.
+        recorder.autoStop = false
+        vm.questionButtonTapped()
+        for _ in 0..<20 where recorder.phase != .recording { await settle(0.25) }
+        check(vm.followStatus.hasPrefix("Pausado") && !vm.micTranscriber.isRunning && vm.micSource.isRunning,
+              "seguir pausado durante a gravação, um microfone só: \(vm.followStatus)")
+        vm.questionButtonTapped() // cancela essa (vazia)
+        await settle(0.5)
+        _ = await recordSpoken(vm, "Quanto tempo durou o piloto?", tag: "q2", clickStop: true)
+        let a2 = await waitAnswer(vm, "q2")
+        check(a2?.question.lowercased().contains("piloto") == true, "q2: pergunta enviada pelo clique")
+        snapshot(prompterWindow, "q2-prompter-resposta")
+        recorder.autoStop = true
+        // Daqui em diante sem seguir a fala, para a posição do roteiro não mudar com o que o mic ouve.
+        vm.followSpeech = false
+        vm.showScript(); await settle(0.6)
+        let scriptOffset2 = vm.offset
+        let scriptLine2 = lineAtReading(vm)
+
+        // 3) Confirmar antes de enviar.
+        recorder.sendWithoutConfirm = false
+        let before = meeting.answers.count
+        _ = await recordSpoken(vm, "Em qual fábrica foi feito o piloto?", tag: "q3", clickStop: false)
+        check(recorder.phase == .confirming && !recorder.draft.isEmpty, "q3: espera confirmação com \"\(recorder.draft)\"")
+        check(meeting.answers.count == before, "q3: nada enviado antes de confirmar")
+        await settle(0.4)
+        snapshot(sidePanelWindow, "q3-painel-confirmar")
+        snapshot(toolbarWindow, "q3-barra-confirmar")
+        snapshot(prompterWindow, "q3-prompter-confirmar")
+        recorder.draft = recorder.draft + " (editada)"
+        vm.questionButtonTapped()
+        let a3 = await waitAnswer(vm, "q3")
+        check(a3?.question.hasSuffix("(editada)") == true, "q3: envia a pergunta editada")
+        check(a3?.text.lowercased().contains("sorocaba") == true, "q3: resposta cita Sorocaba")
+        recorder.sendWithoutConfirm = true
+
+        // 4) Volta ao roteiro na mesma posição.
+        vm.showScript(); await settle(0.6)
+        check(!vm.answerMode && abs(vm.offset - scriptOffset2) < 0.6 && lineAtReading(vm) == scriptLine2,
+              String(format: "volta ao roteiro: offset %.1f (antes %.1f)", vm.offset, scriptOffset2))
+        snapshot(prompterWindow, "q4-roteiro-de-volta")
+        _ = scriptOffset; _ = scriptLine
+
+        // 5) Nada ouvido: volta sozinho ao roteiro.
+        vm.questionButtonTapped()
+        for _ in 0..<20 where recorder.phase != .recording { await settle(0.25) }
+        await settle(0.5)
+        vm.questionButtonTapped(); await settle(0.5)
+        check(recorder.lastStopReason == "vazia" && !vm.answerMode && abs(vm.offset - scriptOffset2) < 0.6,
+              "gravação vazia volta ao roteiro (\(recorder.lastStopReason))")
+
+        // 5b) Reconhecimento mudo (simulado): recomeça sozinho pelo servidor da Apple.
+        recorder.transcriber.dropAudioUntilRestart = true
+        _ = await recordSpoken(vm, "Quanto tempo durou o piloto de manutenção preditiva na fábrica?", tag: "q4b", clickStop: false, expectLive: false)
+        check(recorder.events.contains { $0.contains("recomeçando") } && !recorder.transcript.isEmpty,
+              "reconhecimento mudo recomeça e transcreve: \"\(recorder.transcript)\"")
+        _ = await waitAnswer(vm, "q4b")
+        vm.showScript(); await settle(0.4)
+
+        // 6) Áudio da reunião (ScreenCaptureKit): real se houver permissão; senão o aviso.
+        recorder.source = .meetingAudio
+        if CGPreflightScreenCaptureAccess() {
+            _ = await recordSpoken(vm, "Quantos sensores de vibração foram usados?", tag: "q5", clickStop: false)
+            _ = await waitAnswer(vm, "q5")
+            vm.showScript(); await settle(0.4)
+        } else {
+            vm.questionButtonTapped()
+            for _ in 0..<20 where recorder.issue == nil { await settle(0.25) }
+            check(recorder.issue == .screenRecordingDenied, "sem permissão de Gravação de Tela: aviso claro")
+            note("aviso: \(vm.questionButtonHelp)")
+            snapshot(sidePanelWindow, "q5-painel-sem-permissao")
+            snapshot(prompterWindow, "q5-prompter-sem-permissao")
+            recorder.clearProblem()
+            vm.showScript(); await settle(0.4)
+        }
+        recorder.source = .microphone
+
+        // 7) Microfone negado (simulado, sem mexer nas permissões do sistema).
+        recorder.fail(.transcriber(.micDenied)); await settle(0.4)
+        check(vm.questionButtonState == .problem && vm.questionButtonHelp.contains("Microfone")
+              && recorder.issue?.settingsURL != nil, "problema de permissão: laranja, dica e Ajustes")
+        snapshot(sidePanelWindow, "q6-painel-problema")
+        recorder.clearProblem(); await settle(0.3)
+        check(vm.questionButtonState == .ready, "volta ao cinza")
+
+        await settle(0.5)
+        note(failures == 0 ? "TUDO OK" : "\(failures) FALHA(S)")
+        try? log.joined(separator: "\n").write(to: dir.appendingPathComponent("relatorio-pergunta.txt"), atomically: true, encoding: .utf8)
+        if args.contains("--quit-after-test") { NSApp.terminate(nil) }
+    }
+
+    /// `--self-test-capture-follow`: repete gravar com "Seguir minha fala" ligado (o caso que falhava).
+    static func runCaptureFollowLoop(_ vm: PrompterViewModel) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let recorder = vm.questionRecorder
+        vm.meeting.showAnswerInPrompter = false
+        recorder.source = .microphone
+        recorder.autoStop = false
+        recorder.sendWithoutConfirm = false
+        for round in 1...4 {
+            vm.followSpeech = true
+            for _ in 0..<20 where vm.listenState != .listening { await settle(0.5) }
+            await settle(round == 1 ? 3 : 1.5)
+            check(vm.listenState == .listening, "r\(round): seguindo: \(vm.followStatus)")
+            _ = await recordSpoken(vm, "Professor, quanto caíram as paradas não planejadas no projeto piloto?",
+                                   tag: "r\(round)", clickStop: true)
+            check(recorder.phase == .confirming && recorder.draft.lowercased().contains("parada"), "r\(round): \"\(recorder.draft)\"")
+            recorder.cancel()
+            vm.showScript()
+            for _ in 0..<16 where vm.listenState != .listening { await settle(0.5) }
+            check(vm.listenState == .listening, "r\(round): seguir voltou")
+            vm.followSpeech = false
+            await settle(1)
+        }
+        note(failures == 0 ? "TUDO OK" : "\(failures) FALHA(S)")
+        try? log.joined(separator: "\n").write(to: dir.appendingPathComponent("relatorio-pergunta-seguir.txt"), atomically: true, encoding: .utf8)
         if args.contains("--quit-after-test") { NSApp.terminate(nil) }
     }
 }

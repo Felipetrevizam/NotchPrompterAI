@@ -282,6 +282,7 @@ extension PrompterViewModel {
             togglePlayPause()
         case "c": showAnnotations.toggle()
         case "r": toggleAnswerMode()
+        case "q": questionButtonTapped()
         case "-": decreaseFont()
         case "=", "+": increaseFont()
         default: return false

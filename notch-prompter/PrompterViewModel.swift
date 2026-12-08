@@ -135,6 +135,12 @@ final class PrompterViewModel: ObservableObject {
     var carryWords: [String] = []
     let micTranscriber = LiveTranscriber()
     let micSource = MicrophoneSource()
+    /// Gravar a pergunta da banca/reunião (QuestionCapture.swift).
+    let questionRecorder = QuestionRecorder()
+    /// "Seguir minha fala" foi pausado para gravar a pergunta e volta depois.
+    var followPausedForQuestion = false
+    /// A gravação da pergunta abriu o modo Respostas (volta ao roteiro se nada for ouvido).
+    var answerModeOpenedForQuestion = false
 
     // MARK: Reunião
     let meeting = MeetingAssistant()
@@ -153,6 +159,13 @@ final class PrompterViewModel: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
     var cancellablesForFollowing: Set<AnyCancellable> = []
 
+    /// ⌃⌥Q: começa/termina a gravação da pergunta, mesmo com o PowerPoint ou a reunião em foco.
+    private func registerQuestionHotKey() {
+        guard !ProcessInfo.processInfo.arguments.contains("--no-question-hotkey") else { return }
+        questionHotKey = HotKey(key: .q, modifiers: [.control, .option])
+        questionHotKey?.keyDownHandler = { [weak self] in self?.questionButtonTapped() }
+    }
+
     // MARK: Global keyboard shortcuts
     private var playPauseHotKey: HotKey?
     private var showHideHotKey: HotKey?
@@ -160,6 +173,8 @@ final class PrompterViewModel: ObservableObject {
     private var decreaseSpeedHotKey: HotKey?
     private var scrollUpHotKey: HotKey?
     private var scrollDownHotKey: HotKey?
+    /// ⌃⌥Q (gravar a pergunta) fica sempre ligado: é o comando principal na hora das perguntas.
+    private var questionHotKey: HotKey?
     private var extraHotKeys: [HotKey] = []
 
     var audioMonitor: AudioMonitor?
@@ -220,6 +235,8 @@ final class PrompterViewModel: ObservableObject {
 
         setUpSpeechFollowing()
         setUpAnswerMode()
+        setUpQuestionCapture()
+        registerQuestionHotKey()
 
         $scriptTitle.dropFirst().sink { UserDefaults.standard.set($0, forKey: "PrompterScriptTitle") }.store(in: &cancellables)
         // Roteiro novo: a próxima leitura do slide salta de novo, mesmo sem o slide mudar.

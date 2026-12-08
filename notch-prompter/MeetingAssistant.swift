@@ -182,7 +182,12 @@ final class MeetingAssistant: ObservableObject {
             if let k = args.firstIndex(of: "--knowledge"), k + 1 < args.count {
                 loadKnowledge(from: URL(fileURLWithPath: args[k + 1], isDirectory: true), warm: true)
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            // Espera a pasta terminar de carregar (centenas de PDFs levam um tempo).
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                for _ in 0..<600 where self?.isLoadingKnowledge == true {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                }
                 self?.runDiagnosticQuestion(question)
             }
             return
@@ -392,8 +397,8 @@ final class MeetingAssistant: ObservableObject {
                 NSLog("[ask] provedor=%@ base=%@ primeira palavra=%.2fs total=%.2fs aviso=%@\n%@",
                       self.provider.name, self.knowledgeSummary, first ?? -1, Date().timeIntervalSince(start),
                       answer.warning ?? "-", answer.text)
-                let line = String(format: "[ask] provedor=%@ conversa=%@ primeira palavra=%.2fs total=%.2fs aviso=%@\n%@\n",
-                                  self.provider.name, self.contextSessionSummary, first ?? -1, Date().timeIntervalSince(start),
+                let line = String(format: "[ask] provedor=%@ base=%@ conversa=%@ primeira palavra=%.2fs total=%.2fs aviso=%@\n%@\n",
+                                  self.provider.name, self.knowledgeSummary, self.contextSessionSummary, first ?? -1, Date().timeIntervalSince(start),
                                   answer.warning ?? "-", answer.text)
                 let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
                     .appendingPathComponent("NotchPrompter/diagnostic.log")
@@ -508,16 +513,21 @@ final class MeetingAssistant: ObservableObject {
         isLoadingKnowledge = true
         knowledgeSummary = "Lendo \(folder.lastPathComponent)…"
         Task.detached(priority: .userInitiated) { [weak self] in
-            let (text, files, failures) = Self.readKnowledge(folder)
+            let (text, files, failures, skipped) = Self.readKnowledge(folder)
             await MainActor.run {
-                guard let self else { return }
+                // Uma leitura mais lenta de uma pasta anterior não substitui a pasta escolhida depois.
+                guard let self, self.knowledgeFolder == folder else { return }
                 self.knowledgeBaseText = text
                 self.isLoadingKnowledge = false
                 let words = text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
                 self.knowledgeFileCount = files.count
                 self.knowledgeWordCount = words
                 var summary = "\(files.count) arquivo(s) carregado(s), \(words.formatted()) palavras"
-                if !failures.isEmpty { summary += " · não li: " + failures.joined(separator: ", ") }
+                if !failures.isEmpty { summary += " · não li: " + failures.prefix(5).joined(separator: ", ") + (failures.count > 5 ? "…" : "") }
+                if !skipped.isEmpty {
+                    summary += " · \(skipped.count) arquivo(s) ficaram de fora do limite de \((Self.knowledgeCharacterBudget / 1000).formatted()) mil caracteres (os da pasta principal entram primeiro): "
+                        + skipped.prefix(3).joined(separator: ", ") + (skipped.count > 3 ? "…" : "")
+                }
                 if files.isEmpty { summary = "Nenhum arquivo suportado em \(folder.lastPathComponent)." }
                 self.knowledgeSummary = summary
                 if warm { self.warmCache() }
@@ -525,32 +535,55 @@ final class MeetingAssistant: ObservableObject {
         }
     }
 
-    private static func readKnowledge(_ folder: URL) -> (String, [String], [String]) {
+    /// Limite do texto da base (~170 mil tokens). Sem ele, uma pasta com centenas de PDFs de
+    /// referência passava de 1 milhão de tokens e o Claude recusava todas as perguntas
+    /// ("Prompt is too long").
+    static let knowledgeCharacterBudget = 600_000
+
+    /// Lê a pasta: primeiro os arquivos da pasta principal (dissertação, notas, perguntas), depois
+    /// as subpastas, até o limite. Devolve texto, arquivos lidos, falhas e os que ficaram de fora.
+    private static func readKnowledge(_ folder: URL) -> (String, [String], [String], [String]) {
         var parts: [String] = []
         var files: [String] = []
         var failures: [String] = []
+        var skipped: [String] = []
         let keys: [URLResourceKey] = [.isRegularFileKey]
         guard let enumerator = FileManager.default.enumerator(
             at: folder, includingPropertiesForKeys: keys,
-            options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return ("", [], []) }
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return ("", [], [], []) }
         var urls: [URL] = []
         for case let url as URL in enumerator
         where DocumentText.knowledgeExtensions.contains(url.pathExtension.lowercased()) {
             urls.append(url)
         }
-        urls.sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        func depth(_ url: URL) -> Int { url.pathComponents.count }
+        urls.sort {
+            depth($0) != depth($1) ? depth($0) < depth($1)
+                : $0.path.localizedStandardCompare($1.path) == .orderedAscending
+        }
+        var total = 0
+        var full = false
         for url in urls {
             let name = url.path.replacingOccurrences(of: folder.path + "/", with: "")
+            let remaining = knowledgeCharacterBudget - total
+            // Cheio: o resto fica de fora sem ser lido (ler centenas de PDFs levava minutos).
+            guard !full, remaining > 2_000 else { skipped.append(name); continue }
             do {
-                let text = try DocumentText.fullText(url).trimmingCharacters(in: .whitespacesAndNewlines)
+                var text = try DocumentText.fullText(url).trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { failures.append(name); continue }
+                if text.count > remaining {
+                    // Arquivo da pasta principal grande demais: entra o começo. Das subpastas, fica de fora.
+                    guard depth(url) == depth(folder) + 1 else { skipped.append(name); full = true; continue }
+                    text = String(text.prefix(remaining)) + "\n[… cortado: limite da base]"
+                }
                 parts.append("### Fonte: \(name)\n\n\(text)")
                 files.append(name)
+                total += text.count + name.count + 14
             } catch {
                 failures.append(name)
             }
         }
-        return (parts.joined(separator: "\n\n"), files, failures)
+        return (parts.joined(separator: "\n\n"), files, failures, skipped)
     }
 
     // MARK: Contexto: conversa do Claude Code e texto colado
