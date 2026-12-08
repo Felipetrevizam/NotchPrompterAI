@@ -47,13 +47,17 @@ extension PrompterViewModel {
     static let answerHeaderHeight: CGFloat = 26
 
     /// Pergunta numa linha, para o cabeçalho.
-    var shownQuestion: String { shownAnswer.map { Self.singleLine($0.question) } ?? "" }
+    var shownQuestion: String {
+        if let header = questionCaptureHeader { return header }
+        return shownAnswer.map { Self.singleLine($0.question) } ?? ""
+    }
 
     /// Texto do modo Respostas: a resposta e, se houver, o aviso de erro. A pergunta fica no
     /// cabeçalho, numa linha esmaecida.
     var answerDisplayText: String {
+        if let capturing = questionCaptureText { return capturing }
         guard let answer = shownAnswer else {
-            return "Nenhuma pergunta ainda.\n\nDigite uma pergunta na barra, use \"Responder a última fala\" ou ligue \"Ouvir a reunião\". A resposta aparece aqui."
+            return "Nenhuma pergunta ainda.\n\nClique no microfone do painel (ou ⌃⌥Q) para gravar a pergunta, ou digite na barra. A resposta aparece aqui."
         }
         var parts: [String] = []
         let body = Self.plainAnswer(answer.text)

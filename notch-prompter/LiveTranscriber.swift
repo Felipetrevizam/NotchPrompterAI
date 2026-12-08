@@ -18,8 +18,15 @@ final class LiveTranscriber {
     var onError: ((String) -> Void)?
     /// A transcrição parou e não vai se recuperar sozinha (Ditado desligado, falhas repetidas).
     var onStopped: ((TranscriberIssue) -> Void)?
+    /// Eventos internos (erros e reinícios), para diagnóstico.
+    var onDiagnostic: ((String) -> Void)?
 
     private(set) var isRunning = false
+    /// Contadores para diagnóstico: buffers recebidos e respostas do reconhecedor.
+    private(set) var appendedBuffers = 0
+    private(set) var recognitionCallbacks = 0
+    /// Teste: descarta o áudio até o próximo `restartRecognition` (simula uma tarefa muda).
+    var dropAudioUntilRestart = false
     private(set) var isOnDevice = false
     private(set) var lastPartial = ""
     private(set) var lastPartialChange = Date.distantPast
@@ -47,6 +54,7 @@ final class LiveTranscriber {
     /// Inicia (ou reinicia) a transcrição no idioma indicado (ex.: "pt-BR").
     func start(localeIdentifier: String) -> Bool {
         stop()
+        clearHistory()
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier)) else {
             onError?("Idioma \(localeIdentifier) não suportado pelo reconhecimento de fala.")
             return false
@@ -67,6 +75,7 @@ final class LiveTranscriber {
     }
 
     func stop() {
+        finishing = nil
         isRunning = false
         restartTimer?.invalidate()
         restartTimer = nil
@@ -80,6 +89,103 @@ final class LiveTranscriber {
         lastPartial = ""
     }
 
+    /// Encerra o áudio, espera o resultado final do trecho (as últimas palavras costumam chegar
+    /// depois da última parcial) e para. `completion` recebe o texto, na main thread.
+    private var finishing: ((String) -> Void)?
+    func finish(timeout: TimeInterval = 1.5, completion: @escaping (String) -> Void) {
+        guard isRunning, task != nil else {
+            let text = lastPartial
+            stop()
+            completion(text)
+            return
+        }
+        let before = lastPartial
+        finishing = { text in completion(text.isEmpty ? before : text) }
+        restartTimer?.invalidate()
+        restartTimer = nil
+        lock.lock()
+        request?.endAudio()
+        lock.unlock()
+        let myGeneration = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
+            guard let self, self.generation == myGeneration else { return }
+            self.completeFinishing(self.lastPartial)
+        }
+    }
+
+    private func completeFinishing(_ text: String) {
+        guard let done = finishing else { return }
+        finishing = nil
+        stop()
+        done(text)
+    }
+
+    /// Recomeça a tarefa de reconhecimento sem perder o texto (vai para `onFinal`). Usado quando
+    /// o áudio chega mas o reconhecedor não devolve nada.
+    /// Com `replay`, a tarefa nova recebe de novo o áudio guardado (`keepsHistory`), para não perder
+    /// a pergunta que já foi falada enquanto a tarefa anterior estava muda.
+    func restartRecognition(useServer: Bool = false, replay: Bool = false) {
+        guard isRunning, finishing == nil else { return }
+        // O modelo do próprio Mac às vezes fica mudo numa tarefa; o servidor da Apple é a reserva.
+        if useServer { preferOnDevice = false }
+        dropAudioUntilRestart = false
+        restartTask(emitFinal: true)
+        guard replay else { return }
+        lock.lock()
+        for buffer in pcmHistory { request?.append(buffer) }
+        for sample in sampleHistory { request?.appendAudioSampleBuffer(sample) }
+        lock.unlock()
+        onDiagnostic?("áudio guardado reenviado")
+    }
+
+    // MARK: Áudio guardado (para reenviar a uma tarefa nova)
+
+    /// Guarda o áudio recebido (até `historySeconds`) para `restartRecognition(replay:)`.
+    var keepsHistory = false {
+        didSet { clearHistory() }
+    }
+    private let historySeconds: Double = 30
+    private var pcmHistory: [AVAudioPCMBuffer] = []
+    private var sampleHistory: [CMSampleBuffer] = []
+    private var historyDuration: Double = 0
+
+    func clearHistory() {
+        lock.lock()
+        pcmHistory = []
+        sampleHistory = []
+        historyDuration = 0
+        lock.unlock()
+    }
+
+    /// Cópia do buffer (o do microfone é reaproveitado pelo AVAudioEngine).
+    private static func copy(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        guard let out = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return nil }
+        out.frameLength = buffer.frameLength
+        let source = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: buffer.audioBufferList))
+        let target = UnsafeMutableAudioBufferListPointer(out.mutableAudioBufferList)
+        for (from, to) in zip(source, target) {
+            guard let src = from.mData, let dst = to.mData else { continue }
+            memcpy(dst, src, Int(min(from.mDataByteSize, to.mDataByteSize)))
+        }
+        return out
+    }
+
+    /// Chame com o lock.
+    private func remember(duration: Double) {
+        historyDuration += duration
+        while historyDuration > historySeconds {
+            if let first = pcmHistory.first {
+                historyDuration -= Double(first.frameLength) / first.format.sampleRate
+                pcmHistory.removeFirst()
+            } else if let first = sampleHistory.first {
+                historyDuration -= CMSampleBufferGetDuration(first).seconds
+                sampleHistory.removeFirst()
+            } else {
+                historyDuration = 0
+            }
+        }
+    }
+
     /// Fecha o trecho atual: devolve o texto parcial e começa uma tarefa nova.
     @discardableResult
     func finishUtterance() -> String {
@@ -91,13 +197,27 @@ final class LiveTranscriber {
     // MARK: Entrada de áudio (pode ser chamada de qualquer thread)
 
     func append(_ buffer: AVAudioPCMBuffer) {
+        if keepsHistory, let copy = Self.copy(buffer) {
+            lock.lock()
+            pcmHistory.append(copy)
+            remember(duration: Double(copy.frameLength) / copy.format.sampleRate)
+            lock.unlock()
+        }
+        if dropAudioUntilRestart { return }
         lock.lock()
+        appendedBuffers += 1
         request?.append(buffer)
         lock.unlock()
     }
 
     func append(_ sampleBuffer: CMSampleBuffer) {
         lock.lock()
+        if keepsHistory {
+            sampleHistory.append(sampleBuffer)
+            let d = CMSampleBufferGetDuration(sampleBuffer).seconds
+            remember(duration: d.isFinite ? d : 0.02)
+        }
+        appendedBuffers += 1
         request?.appendAudioSampleBuffer(sampleBuffer)
         lock.unlock()
     }
@@ -115,6 +235,7 @@ final class LiveTranscriber {
         if #available(macOS 13, *) { request.addsPunctuation = true }
         isOnDevice = preferOnDevice && recognizer.supportsOnDeviceRecognition
         request.requiresOnDeviceRecognition = isOnDevice
+        onDiagnostic?("tarefa nova (\(isOnDevice ? "no Mac" : "servidor"))")
 
         lock.lock()
         self.request = request
@@ -126,7 +247,9 @@ final class LiveTranscriber {
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             DispatchQueue.main.async {
                 guard let self, self.generation == myGeneration else { return }
+                self.recognitionCallbacks += 1
                 if let error {
+                    if self.finishing != nil { return self.completeFinishing(self.lastPartial) }
                     self.handle(error: error as NSError)
                     return
                 }
@@ -136,12 +259,18 @@ final class LiveTranscriber {
                     self.taskGotResult = true
                     self.consecutiveFailures = 0
                 }
+                // Fechando o trecho, um resultado final vazio não apaga o que já foi ouvido.
+                if self.finishing != nil, text.isEmpty {
+                    if result.isFinal { self.completeFinishing(self.lastPartial) }
+                    return
+                }
                 if text != self.lastPartial {
                     self.lastPartial = text
                     self.lastPartialChange = Date()
                     self.onPartial?(text)
                 }
                 if result.isFinal {
+                    if self.finishing != nil { return self.completeFinishing(text.isEmpty ? self.lastPartial : text) }
                     self.restartTask(emitFinal: true, delay: self.taskGotResult ? 0 : 0.5)
                 }
             }
@@ -152,6 +281,7 @@ final class LiveTranscriber {
     /// os outros reiniciam com espera crescente, sem entrar em loop.
     private func handle(error: NSError) {
         NSLog("[LiveTranscriber] erro %@ %d: %@", error.domain, error.code, error.localizedDescription)
+        onDiagnostic?("erro \(error.domain) \(error.code): \(error.localizedDescription)")
         if let issue = TranscriberIssue(error: error) {
             stop()
             onStopped?(issue)

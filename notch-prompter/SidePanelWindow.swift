@@ -127,7 +127,8 @@ private final class NonKeyPanel: NSPanel {
 
 // MARK: - Conteúdo
 
-/// Só os seis comandos de navegação, em 2 colunas × 3 linhas, sem texto. O painel se arrasta
+/// Os seis comandos de navegação (2 colunas × 3 linhas), o microfone que grava a pergunta e o
+/// balão que alterna roteiro ⇄ respostas, sem texto. O painel se arrasta
 /// pelo fundo (as bordas e os vãos entre os botões); duplo clique no fundo devolve para o lado do
 /// prompter. Trocar de lado e ocultar ficam nas Ajustes, no menu e na barra de ferramentas.
 struct SidePanelView: View {
@@ -154,7 +155,8 @@ struct SidePanelView: View {
                 PanelButton("arrow.down.to.line", "Ir ao fim do roteiro (⌘↓)") { viewModel.goToEnd() }
             }
             GridRow {
-                ListenButton(viewModel: viewModel)
+                QuestionButton(viewModel: viewModel, recorder: viewModel.questionRecorder,
+                               meeting: viewModel.meeting)
                 PanelButton(viewModel.answerMode ? "doc.plaintext" : "text.bubble",
                             viewModel.answerMode ? "Voltar ao roteiro, onde estava (R)"
                                                  : "Mostrar as respostas do Claude no prompter (R)",
@@ -180,50 +182,66 @@ struct SidePanelView: View {
     }
 }
 
-/// Escutar: liga e desliga o "Seguir minha fala". Cinza desligado, verde ouvindo (com um pulso
-/// conforme o nível do microfone), laranja com problema (clicar abre os Ajustes certos).
-private struct ListenButton: View {
+/// Gravar a pergunta: cinza pronto, vermelho pulsando gravando (com o nível do áudio), azul
+/// enquanto o Claude responde, amarelo esperando confirmação, laranja com problema (clicar abre os
+/// Ajustes certos). "Seguir minha fala" fica na barra, no menu e nos atalhos.
+struct QuestionButton: View {
     @ObservedObject var viewModel: PrompterViewModel
+    @ObservedObject var recorder: QuestionRecorder
+    @ObservedObject var meeting: MeetingAssistant
+    var size: CGFloat = 36
     @State private var pressed = false
+    @State private var blink = false
 
-    private var state: PrompterViewModel.ListenState { viewModel.listenState }
+    private var state: PrompterViewModel.QuestionButtonState { viewModel.questionButtonState }
 
     private var color: Color {
         switch state {
-        case .off: return Color.primary.opacity(0.55)
-        case .starting, .listening: return .green
+        case .ready: return Color.primary.opacity(0.6)
+        case .recording: return .red
+        case .confirming: return .yellow
+        case .answering: return .blue
         case .problem: return .orange
         }
     }
 
     private var symbol: String {
         switch state {
-        case .off: return "mic.slash.fill"
-        case .starting, .listening: return "mic.fill"
+        case .ready: return "mic.fill"
+        case .recording: return recorder.phase == .starting ? "mic.fill" : "waveform"
+        case .confirming: return "checkmark.bubble.fill"
+        case .answering: return "ellipsis.bubble.fill"
         case .problem: return "exclamationmark.triangle.fill"
         }
     }
 
     var body: some View {
-        let level = state == .listening ? CGFloat(viewModel.micLevel) : 0
+        let level = state == .recording ? CGFloat(recorder.level) : 0
         ZStack {
             RoundedRectangle(cornerRadius: 8)
                 .fill(Color.white.opacity(pressed ? 0.28 : 0.08))
-            if state == .listening || state == .starting {
+            switch state {
+            case .recording:
                 RoundedRectangle(cornerRadius: 8)
-                    .fill(Color.green.opacity(0.12 + 0.30 * level))
+                    .fill(Color.red.opacity((blink ? 0.22 : 0.12) + 0.35 * level))
                 RoundedRectangle(cornerRadius: 8)
-                    .stroke(Color.green.opacity(0.35 + 0.5 * level), lineWidth: 1 + 2 * level)
-            } else if state == .problem {
-                RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.18))
+                    .stroke(Color.red.opacity(0.5 + 0.5 * level), lineWidth: 1.5 + 2.5 * level)
+            case .answering:
+                RoundedRectangle(cornerRadius: 8).fill(Color.blue.opacity(0.22))
+            case .confirming:
+                RoundedRectangle(cornerRadius: 8).fill(Color.yellow.opacity(0.18))
+            case .problem:
+                RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.2))
+            case .ready:
+                EmptyView()
             }
             Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: size * 0.44, weight: .semibold))
                 .foregroundStyle(color)
-                .scaleEffect(1 + 0.12 * level)
-                .opacity(state == .starting ? 0.6 : 1)
+                .scaleEffect(1 + 0.18 * level)
+                .opacity(recorder.phase == .starting ? 0.6 : 1)
         }
-        .frame(width: 36, height: 36)
+        .frame(width: size, height: size)
         .animation(.easeOut(duration: 0.12), value: level)
         .contentShape(Rectangle())
         .gesture(
@@ -231,13 +249,16 @@ private struct ListenButton: View {
                 .onChanged { _ in pressed = true }
                 .onEnded { _ in
                     pressed = false
-                    viewModel.listenButtonTapped()
+                    viewModel.questionButtonTapped()
                 }
         )
-        .help(viewModel.listenHelp)
-        .accessibilityLabel("Seguir minha fala")
+        .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
+            if state == .recording { blink.toggle() } else if blink { blink = false }
+        }
+        .help(viewModel.questionButtonHelp)
+        .accessibilityLabel("Gravar a pergunta")
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction { viewModel.listenButtonTapped() }
+        .accessibilityAction { viewModel.questionButtonTapped() }
     }
 }
 

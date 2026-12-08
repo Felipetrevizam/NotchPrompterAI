@@ -139,7 +139,7 @@ struct SettingsView: View {
                 case .voice:
                     VoiceTabView(viewModel: viewModel)
                 case .meeting:
-                    MeetingTabView(meeting: viewModel.meeting)
+                    MeetingTabView(meeting: viewModel.meeting, recorder: viewModel.questionRecorder)
                 case .layout:
                     LayoutTabView(viewModel: viewModel)
                 case .shortcuts:
@@ -797,9 +797,12 @@ struct KeyboardTabView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
-                Text("Com o app em foco (fora de campos de texto): ↑/↓ linha, ⇧↑/↓ 5 linhas, ⌥↑/↓ parágrafo, [ e ] slide, 0, Home ou ⌘↑ início, End ou ⌘↓ fim, R roteiro ⇄ respostas, espaço rolar/pausar, C [comentários], − e = fonte.")
+                Text("Com o app em foco (fora de campos de texto): ↑/↓ linha, ⇧↑/↓ 5 linhas, ⌥↑/↓ parágrafo, [ e ] slide, 0, Home ou ⌘↑ início, End ou ⌘↓ fim, R roteiro ⇄ respostas, Q gravar a pergunta, espaço rolar/pausar, C [comentários], − e = fonte.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+
+                Text("Sempre ligado, com qualquer app em foco: ⌃⌥Q começa a gravar a pergunta; de novo, para e envia.")
+                    .font(.system(size: 11, weight: .medium))
 
                 if viewModel.enableGlobalKeyboardShortcuts {
                     Divider()

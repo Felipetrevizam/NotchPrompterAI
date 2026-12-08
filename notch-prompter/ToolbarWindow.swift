@@ -53,6 +53,17 @@ final class ToolbarWindow {
             .sink { [weak self] hide in self?.panel.sharingType = hide ? .none : .readOnly }
             .store(in: &cancellables)
 
+        // Pergunta gravada esperando confirmação: o campo da barra recebe o foco para editar e teclar Enter.
+        viewModel.questionRecorder.$phase
+            .receive(on: RunLoop.main)
+            .sink { [weak self] phase in
+                guard let self, phase == .confirming else { return }
+                if !self.viewModel.showToolbar { self.viewModel.showToolbar = true }
+                self.panel.orderFrontRegardless()
+                self.panel.makeKey()
+            }
+            .store(in: &cancellables)
+
         viewModel.$showToolbar
             .removeDuplicates()
             .receive(on: RunLoop.main)
@@ -67,6 +78,8 @@ final class ToolbarWindow {
             }
             .store(in: &cancellables)
     }
+
+    var nsWindow: NSWindow { panel }
 
     private func restorePosition() {
         if let saved = UserDefaults.standard.string(forKey: Self.originKey) {
@@ -104,11 +117,13 @@ struct ToolbarView: View {
     @ObservedObject var meeting: MeetingAssistant
     let onResetPosition: () -> Void
     @State private var question = ""
+    @FocusState private var questionFocused: Bool
     @Environment(\.openSettings) private var openSettings
 
-    private enum Mode { case idle, listening, answering, error }
+    private enum Mode { case idle, listening, recording, answering, error }
 
     private var state: Mode {
+        if viewModel.questionRecorder.isActive { return .recording }
         if meeting.isAnswering { return .answering }
         if viewModel.followIssue != nil || (meeting.answers.first?.warning != nil) { return .error }
         if meeting.isListening || viewModel.followSpeech { return .listening }
@@ -119,6 +134,7 @@ struct ToolbarView: View {
         switch state {
         case .idle: return .gray
         case .listening: return .green
+        case .recording: return .red
         case .answering: return .blue
         case .error: return .orange
         }
@@ -130,6 +146,7 @@ struct ToolbarView: View {
         case .listening:
             return [meeting.isListening ? "Ouvindo a reunião" : nil, viewModel.followSpeech ? "Seguindo a sua fala" : nil]
                 .compactMap { $0 }.joined(separator: " · ")
+        case .recording: return "Gravando a pergunta"
         case .answering: return "O Claude está respondendo"
         case .error:
             return viewModel.followIssue?.message ?? meeting.answers.first?.warning ?? meeting.status
@@ -194,12 +211,34 @@ struct ToolbarView: View {
                 meeting.answerLastUtterance()
             }
 
-            TextField("Pergunta rápida…", text: $question)
+            QuestionButton(viewModel: viewModel, recorder: viewModel.questionRecorder,
+                           meeting: meeting, size: 24)
+
+            TextField(viewModel.questionRecorder.phase == .confirming ? "Confira e tecle Enter…" : "Pergunta rápida…",
+                      text: $question)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 11))
-                .frame(width: 150)
+                .frame(width: viewModel.questionRecorder.phase == .confirming ? 260 : 150)
+                .focused($questionFocused)
                 .onSubmit(ask)
-                .help("Digite uma pergunta e tecle Enter: a resposta aparece no prompter")
+                .onExitCommand {
+                    if viewModel.questionRecorder.phase == .confirming {
+                        viewModel.questionRecorder.cancel()
+                        question = ""
+                    }
+                }
+                .onChange(of: viewModel.questionRecorder.phase) { _, phase in
+                    if phase == .confirming {
+                        question = viewModel.questionRecorder.draft
+                        questionFocused = true
+                    } else if question == viewModel.questionRecorder.transcript {
+                        question = ""
+                    }
+                }
+                .onChange(of: question) { _, text in
+                    if viewModel.questionRecorder.phase == .confirming { viewModel.questionRecorder.draft = text }
+                }
+                .help("Digite uma pergunta e tecle Enter: a resposta aparece no prompter. Esc descarta a pergunta gravada.")
 
             divider
 
@@ -271,6 +310,13 @@ struct ToolbarView: View {
     }
 
     private func ask() {
+        let recorder = viewModel.questionRecorder
+        if recorder.phase == .confirming {
+            recorder.draft = question
+            question = ""
+            recorder.confirm()
+            return
+        }
         let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         meeting.ask(text)

@@ -342,7 +342,8 @@ struct AnswerHeaderView: View {
                     .font(.system(size: max(9, viewModel.fontSize * 0.75), weight: .medium, design: viewModel.fontDesign).italic())
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .opacity(0.75)
+                    .foregroundStyle(viewModel.questionRecorder.isActive ? Color.red : Color.primary)
+                    .opacity(viewModel.questionRecorder.isActive ? 1 : 0.75)
                     .help(viewModel.shownQuestion)
                 Spacer(minLength: 4)
                 if count > 1 {

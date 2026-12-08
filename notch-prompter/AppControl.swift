@@ -92,6 +92,20 @@ extension PrompterViewModel {
             lines.append("- Sincronizar com o slide (PowerPoint/Keynote): desligado")
         }
         lines.append("- Ouvir a reunião: \(meeting.isListening ? "ligado" : "desligado"); responder sozinho: \(meeting.autoAnswer ? "sim" : "não")")
+        let recorder = questionRecorder
+        let phase: String
+        switch recorder.phase {
+        case .idle: phase = "pronto"
+        case .starting: phase = "começando"
+        case .recording: phase = "gravando; ouvido: \"\(recorder.transcript)\""
+        case .confirming: phase = "esperando confirmação: \"\(recorder.draft)\""
+        case .problem(let issue): phase = "problema: \(issue.message)"
+        }
+        lines.append("- Gravar a pergunta (⌃⌥Q, ask_start/ask_stop): \(phase); fonte \(recorder.source.label)"
+                     + "; parar no silêncio: \(recorder.autoStop ? String(format: "%.1f s", recorder.silenceSeconds) : "não")"
+                     + "; enviar sem confirmar: \(recorder.sendWithoutConfirm ? "sim" : "não")"
+                     + (recorder.lastStopReason.isEmpty ? "" : "; última parada: \(recorder.lastStopReason)"))
+        lines.append("- Prompter mostra: \(answerMode ? "respostas" : "roteiro")")
         lines.append("- Barra de ferramentas: \(showToolbar ? "visível" : "oculta")")
         lines.append("- Respostas: \(meeting.provider.name)")
         lines.append("")
@@ -224,6 +238,17 @@ extension PrompterViewModel {
         case "show_answers":
             showAnswers(index: 0)
             return meeting.answers.isEmpty ? "Modo respostas aberto (ainda não há respostas)." : "Mostrando a resposta mais recente no prompter."
+        case "ask_start":
+            isPrompterVisible = true
+            if questionRecorder.isActive { return "Já estou gravando a pergunta." }
+            startQuestionCapture()
+            return "Gravando a pergunta (\(questionRecorder.source.label)). Termina sozinha depois do silêncio ou com ask_stop; a resposta aparece no prompter."
+        case "ask_stop":
+            guard questionRecorder.isActive || questionRecorder.phase == .confirming else {
+                return "Não há pergunta sendo gravada."
+            }
+            stopQuestionCapture()
+            return "Gravação encerrada; a pergunta foi enviada ao Claude (ou ficou na barra para confirmar)."
         case "show_script":
             showScript()
             return "De volta ao roteiro, na posição em que estava."
