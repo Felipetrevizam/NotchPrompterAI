@@ -221,6 +221,12 @@ extension PrompterViewModel {
         case "follow_speech_off":
             followSpeech = false
             return "Seguir minha fala desligado."
+        case "show_answers":
+            showAnswers(index: 0)
+            return meeting.answers.isEmpty ? "Modo respostas aberto (ainda não há respostas)." : "Mostrando a resposta mais recente no prompter."
+        case "show_script":
+            showScript()
+            return "De volta ao roteiro, na posição em que estava."
         case "toggle_side_panel":
             showSidePanel.toggle()
             return showSidePanel ? "Painel lateral visível." : "Painel lateral oculto."

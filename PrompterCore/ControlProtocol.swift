@@ -15,7 +15,7 @@ public enum ControlTools {
     public static let controlActions = ["play", "pause", "reset", "show", "hide", "next_slide", "previous_slide",
                                         "toggle_toolbar", "slide_sync_on", "slide_sync_off",
                                         "go_to_end", "toggle_side_panel", "show_comments", "hide_comments",
-                                        "follow_speech_on", "follow_speech_off"]
+                                        "follow_speech_on", "follow_speech_off", "show_answers", "show_script"]
 
     private static func schema(_ properties: [String: [String: Any]], required: [String] = []) -> [String: Any] {
         ["type": "object", "properties": properties, "required": required, "additionalProperties": false]
@@ -81,7 +81,7 @@ public enum ControlTools {
         ],
         [
             "name": "prompter_control",
-            "description": "NotchPrompter AI: Controla o teleprompter: play (rolar), pause, reset (voltar ao início), show/hide (mostrar ou esconder), next_slide/previous_slide (ir ao próximo [Slide N] ou ao anterior), toggle_toolbar (mostrar ou esconder a barra de ferramentas), slide_sync_on/slide_sync_off (seguir ou não o slide aberto no PowerPoint/Keynote), go_to_end (ir à última linha do roteiro), toggle_side_panel (mostrar ou esconder o painel lateral), show_comments/hide_comments (mostrar ou esconder os [comentários]), follow_speech_on/follow_speech_off (ligar ou desligar Seguir minha fala: o roteiro acompanha a voz pelo microfone).",
+            "description": "NotchPrompter AI: Controla o teleprompter: play (rolar), pause, reset (voltar ao início), show/hide (mostrar ou esconder), next_slide/previous_slide (ir ao próximo [Slide N] ou ao anterior), toggle_toolbar (mostrar ou esconder a barra de ferramentas), slide_sync_on/slide_sync_off (seguir ou não o slide aberto no PowerPoint/Keynote), go_to_end (ir à última linha do roteiro), toggle_side_panel (mostrar ou esconder o painel lateral), show_comments/hide_comments (mostrar ou esconder os [comentários]), follow_speech_on/follow_speech_off (ligar ou desligar Seguir minha fala: o roteiro acompanha a voz pelo microfone), show_answers/show_script (o prompter mostra as respostas do Claude no lugar do roteiro, ou volta ao roteiro na mesma posição).",
             "inputSchema": schema(["action": ["type": "string", "enum": controlActions, "description": "Ação a executar."]],
                                   required: ["action"])
         ]

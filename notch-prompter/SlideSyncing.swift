@@ -85,7 +85,12 @@ extension PrompterViewModel {
             case .jump(let offset):
                 slideSyncWarning = ""
                 // Na primeira linha de fala do slide, não no [Slide N] nem nas notas.
-                jump(toCharacter: speechStart(ofMarkerAt: offset))
+                // Com as respostas na tela, o roteiro anda por baixo e aparece ao voltar.
+                if answerMode {
+                    savedScriptOffset = scriptLayout.lineTop(forScriptOffset: speechStart(ofMarkerAt: offset))
+                } else {
+                    jump(toCharacter: speechStart(ofMarkerAt: offset))
+                }
             case .stay:
                 slideSyncWarning = ""
             case .mismatch(let message):

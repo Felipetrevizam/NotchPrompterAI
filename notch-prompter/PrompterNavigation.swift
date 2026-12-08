@@ -17,7 +17,7 @@ extension PrompterViewModel {
     /// Altura onde fica a linha que está sendo lida.
     var readingLineY: CGFloat { (viewportHeight > 0 ? viewportHeight : prompterHeight) / 3 }
 
-    private var visibleHeight: CGFloat { viewportHeight > 0 ? viewportHeight : prompterHeight }
+    var visibleHeight: CGFloat { viewportHeight > 0 ? viewportHeight : prompterHeight }
 
     var layoutStyle: ScriptLayout.Style {
         ScriptLayout.Style(fontSize: fontSize, design: fontDesign, lineSpacing: lineHeight,
@@ -28,21 +28,20 @@ extension PrompterViewModel {
     /// mesmo roteiro (fonte, largura, comentários), mantém na linha de leitura o mesmo trecho.
     @discardableResult
     func preparedLayout() -> ScriptLayout {
-        let layout = scriptLayout
-        let script = scriptBaseText
+        let layout = activeLayout
+        let script = answerMode ? answerDisplayText : scriptBaseText
         let oldVersion = layout.version
-        let sameScript = layout.version > 0 && layoutScript == script
+        let sameScript = layout.version > 0 && layout.currentScript == script
         let anchor = sameScript && offset > 0.5 ? layout.scriptOffset(atY: offset) : nil
         let width = (viewportWidth > 0 ? viewportWidth : prompterWidth) - 2 * Self.textHorizontalPadding
         layout.update(script: script, showAnnotations: showAnnotations, style: layoutStyle,
-                      width: width, readScriptCount: readCharacterCount)
-        layoutScript = script
+                      width: width, readScriptCount: answerMode ? 0 : readCharacterCount)
         if layout.version != oldVersion {
             let lineHeight = layout.lineHeight
-            contentHeight = readingLineY + layout.textHeight + max(0, visibleHeight - readingLineY - lineHeight)
+            contentHeight = textTopInset + layout.textHeight + max(0, visibleHeight - textTopInset - lineHeight)
             scrollTarget = nil
             if let anchor {
-                let position = followSpeech && readCharacterCount > 0 ? readCharacterCount : anchor
+                let position = followSpeech && readCharacterCount > 0 && !answerMode ? readCharacterCount : anchor
                 pendingOffset = clampOffset(layout.lineTop(forScriptOffset: position))
             } else if offset > maxOffset {
                 pendingOffset = maxOffset
@@ -53,7 +52,11 @@ extension PrompterViewModel {
 
     /// Maior offset possível: a última linha na linha de leitura.
     var maxOffset: CGFloat {
-        let layout = scriptLayout
+        let layout = activeLayout
+        if answerMode {
+            // Respostas: o fim do texto encosta embaixo do prompter.
+            return max(0, textTopInset + layout.textHeight + 10 - visibleHeight)
+        }
         return max(0, layout.textHeight - layout.lineHeight)
     }
 
@@ -69,6 +72,7 @@ extension PrompterViewModel {
         viewportHeight = height
         // A largura entra na diagramação; a altura muda a margem de baixo.
         scriptLayout.invalidateGeometry()
+        answerLayout.invalidateGeometry()
     }
 
     // MARK: Animação
@@ -122,7 +126,7 @@ extension PrompterViewModel {
     /// Marca uma rolagem feita pela pessoa: o "Seguir minha fala" para de mexer por alguns segundos
     /// e depois continua do ponto em que a pessoa deixou o texto.
     func noteManualScroll() {
-        guard followSpeech else { return }
+        guard followSpeech, !answerMode else { return }
         followHoldUntil = CFAbsoluteTimeGetCurrent() + Self.followHoldSeconds
     }
 
@@ -133,7 +137,7 @@ extension PrompterViewModel {
 
     /// Depois da pausa: o alinhador passa a procurar a partir do que está na linha de leitura.
     func reanchorFollowingAtReadingLine() {
-        guard followSpeech else { return }
+        guard followSpeech, !answerMode else { return }
         ensureAlignerCurrent()
         let position = preparedLayout().scriptOffset(atY: offset)
         let word = aligner.tokens.firstIndex { $0.characterOffset >= position } ?? aligner.wordCount
@@ -200,6 +204,10 @@ extension PrompterViewModel {
     /// comentários ([oculto], [fim]), para na última frase a ler, não neles.
     func goToEnd() {
         if isPlaying { pause() }
+        if answerMode {
+            animateScroll(to: maxOffset)
+            return
+        }
         ensureAlignerCurrent()
         let layout = preparedLayout()
         let target = aligner.tokens.last.map { layout.lineTop(forScriptOffset: $0.characterOffset) } ?? maxOffset
@@ -209,7 +217,7 @@ extension PrompterViewModel {
 
     func goToTop() {
         animateScroll(to: 0)
-        resetSpeechPosition()
+        if !answerMode { resetSpeechPosition() }
     }
 
     /// Onde começa a fala do slide com o `[Slide N]` em `markerOffset` (pula o marcador e as notas).
@@ -235,7 +243,7 @@ extension PrompterViewModel {
 
 extension PrompterViewModel {
     /// Teclas com o app em foco: ↑/↓ linha, ⇧↑/↓ 5 linhas, ⌥↑/↓ parágrafo, [ ] slide,
-    /// Home, ⌘↑ ou 0 início, End ou ⌘↓ fim, espaço rolar/pausar, C comentários, − e = fonte.
+    /// Home, ⌘↑ ou 0 início, End ou ⌘↓ fim, R roteiro ⇄ respostas, espaço rolar/pausar, C comentários, − e = fonte.
     /// Devolve `false` (deixa a tecla seguir) dentro de campos de texto ou com ⌘/⌃.
     func handleLocalKey(_ event: NSEvent) -> Bool {
         if NSApp.keyWindow?.firstResponder is NSText { return false }
@@ -273,6 +281,7 @@ extension PrompterViewModel {
             guard !followSpeech else { return false }
             togglePlayPause()
         case "c": showAnnotations.toggle()
+        case "r": toggleAnswerMode()
         case "-": decreaseFont()
         case "=", "+": increaseFont()
         default: return false

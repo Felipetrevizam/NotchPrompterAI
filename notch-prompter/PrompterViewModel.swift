@@ -81,7 +81,15 @@ final class PrompterViewModel: ObservableObject {
 
     // MARK: Rolagem e diagramação (PrompterNavigation.swift)
     let scriptLayout = ScriptLayout()
-    var layoutScript = ""
+    /// Diagramação das respostas do Claude (modo Respostas, AnswerMode.swift).
+    let answerLayout = ScriptLayout()
+    /// O prompter mostra as respostas do Claude no lugar do roteiro.
+    @Published var answerMode = false
+    /// Resposta mostrada (0 = a mais recente).
+    @Published var answerIndex = 0
+    /// Posição do roteiro guardada ao abrir as respostas.
+    var savedScriptOffset: CGFloat?
+    var lastSeenAnswerID: UUID?
     var viewportWidth: CGFloat = 0
     var viewportHeight: CGFloat = 0
     /// Fim da animação de rolagem em curso.
@@ -211,6 +219,7 @@ final class PrompterViewModel: ObservableObject {
             .store(in: &cancellables)
 
         setUpSpeechFollowing()
+        setUpAnswerMode()
 
         $scriptTitle.dropFirst().sink { UserDefaults.standard.set($0, forKey: "PrompterScriptTitle") }.store(in: &cancellables)
         // Roteiro novo: a próxima leitura do slide salta de novo, mesmo sem o slide mudar.
@@ -394,6 +403,7 @@ final class PrompterViewModel: ObservableObject {
         add(.zero, modifiers) { $0.goToTop() }
         add(.e, modifiers) { $0.goToEnd() }
         add(.c, modifiers) { $0.showAnnotations.toggle() }
+        add(.r, modifiers) { $0.toggleAnswerMode() }
         add(.minus, modifiers) { $0.decreaseFont() }
         add(.equal, modifiers) { $0.increaseFont() }
     }
@@ -470,7 +480,7 @@ final class PrompterViewModel: ObservableObject {
         bottomFadeHeight = defaults.double(forKey: Keys.bottomFadeHeight)
         if bottomFadeHeight == 0 { bottomFadeHeight = 40.0 }
         showHoverControls = defaults.object(forKey: Keys.showHoverControls) as? Bool ?? true
-        hideFromScreenRecording = defaults.object(forKey: Keys.hideFromScreenRecording) as? Bool ?? false
+        hideFromScreenRecording = defaults.object(forKey: Keys.hideFromScreenRecording) as? Bool ?? true
 
         if let themeRaw = defaults.string(forKey: Keys.prompterTheme) {
             prompterTheme = PrompterTheme(rawValue: themeRaw) ?? .dark

@@ -178,7 +178,7 @@ struct PrompterContentView: View {
 
             // Fade overlays
             VStack(spacing: 0) {
-                if viewModel.enableTopFade {
+                if viewModel.enableTopFade && !viewModel.answerMode {
                     LinearGradient(
                         gradient: Gradient(colors: [viewModel.prompterTheme.fadeColor, .clear]),
                         startPoint: .top,
@@ -213,11 +213,10 @@ struct PrompterContentView: View {
                 }
             }
 
-            // Resposta do Claude durante a reunião
-            AnswerBandView(meeting: viewModel.meeting,
-                           theme: viewModel.prompterTheme,
-                           fontSize: viewModel.fontSize,
-                           maxHeight: viewModel.prompterHeight * 0.55)
+            // Modo Respostas: qual resposta (‹ 1/3 ›) e volta ao roteiro.
+            if viewModel.answerMode {
+                AnswerHeaderView(viewModel: viewModel, meeting: viewModel.meeting)
+            }
 
             // Hover controls overlay
             if showControls && viewModel.showHoverControls {
@@ -329,63 +328,55 @@ struct PrompterContentView: View {
     }
 }
 
-// MARK: - Faixa de resposta (reunião)
-struct AnswerBandView: View {
+// MARK: - Cabeçalho do modo Respostas
+struct AnswerHeaderView: View {
+    @ObservedObject var viewModel: PrompterViewModel
     @ObservedObject var meeting: MeetingAssistant
-    let theme: PrompterTheme
-    let fontSize: Double
-    let maxHeight: CGFloat
 
     var body: some View {
-        if meeting.showAnswerInPrompter, let answer = meeting.currentAnswer {
-            VStack(spacing: 0) {
-                Spacer(minLength: 0)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .top, spacing: 6) {
-                        Image(systemName: answer.isStreaming ? "ellipsis.bubble.fill" : "sparkles")
-                            .font(.system(size: max(9, fontSize * 0.75)))
-                        Text(answer.question)
-                            .font(.system(size: max(9, fontSize * 0.75), weight: .semibold))
-                            .lineLimit(2)
-                        Spacer(minLength: 0)
-                        Button {
-                            meeting.dismissCurrentAnswer()
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: max(10, fontSize * 0.8)))
-                        }
-                        .buttonStyle(.plain)
-                        .help("Fechar resposta")
-                    }
+        let count = meeting.answers.count
+        let index = min(viewModel.answerIndex, max(count - 1, 0))
+        VStack {
+            HStack(spacing: 2) {
+                Text(viewModel.shownQuestion.isEmpty ? "Respostas" : viewModel.shownQuestion)
+                    .font(.system(size: max(9, viewModel.fontSize * 0.75), weight: .medium, design: viewModel.fontDesign).italic())
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                     .opacity(0.75)
-
-                    ScrollView(.vertical, showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            if let warning = answer.warning {
-                                Text(warning)
-                                    .font(.system(size: max(9, fontSize * 0.8), weight: .medium))
-                                    .foregroundColor(.orange)
-                            }
-                            Text(answer.text.isEmpty && answer.isStreaming ? "Pensando…" : answer.text)
-                                .font(.system(size: max(10, fontSize * 0.95)))
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
+                    .help(viewModel.shownQuestion)
+                Spacer(minLength: 4)
+                if count > 1 {
+                    button("chevron.left", help: "Resposta anterior (mais antiga)") { viewModel.showOlderAnswer(1) }
+                        .disabled(index >= count - 1)
+                    Text("\(count - index)/\(count)")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    button("chevron.right", help: "Resposta seguinte (mais nova)") { viewModel.showOlderAnswer(-1) }
+                        .disabled(index == 0)
                 }
-                .foregroundColor(theme.textColor)
-                .padding(8)
-                .frame(maxWidth: .infinity, maxHeight: maxHeight, alignment: .topLeading)
-                .background(
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(Color.accentColor.opacity(theme == .dark ? 0.28 : 0.18))
-                        .background(RoundedRectangle(cornerRadius: 10).fill(theme.backgroundColor.opacity(0.92)))
-                )
-                .padding(.horizontal, 6)
-                .padding(.bottom, 6)
+                if viewModel.shownAnswer?.isStreaming == true {
+                    ProgressView().controlSize(.mini).padding(.horizontal, 2)
+                }
+                button("doc.plaintext", help: "Voltar ao roteiro, onde estava (R)") { viewModel.showScript() }
             }
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .padding(.leading, 12)
+            .padding(.trailing, 14)
+            .frame(height: PrompterViewModel.answerHeaderHeight)
+            .background(viewModel.prompterTheme.backgroundColor)
+            .foregroundStyle(viewModel.prompterTheme.textColor.opacity(0.85))
+            Spacer()
         }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private func button(_ name: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: name)
+                .font(.system(size: 10, weight: .bold))
+                .frame(width: 18, height: 18)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
 }
 

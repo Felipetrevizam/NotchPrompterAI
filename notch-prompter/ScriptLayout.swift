@@ -22,6 +22,8 @@ final class ScriptLayout {
 
     private(set) var display = ScriptDisplay(script: "", showAnnotations: true)
     private var script = ""
+    /// Texto diagramado agora.
+    var currentScript: String { script }
     private var showAnnotations = true
     private var style: Style?
     private var readCount = -1
@@ -264,7 +266,7 @@ struct ScriptViewport: NSViewRepresentable {
         override func draw(_ dirtyRect: NSRect) {
             guard let viewModel else { return }
             let layout = viewModel.preparedLayout()
-            let top = viewModel.readingLineY - viewModel.offset
+            let top = viewModel.textTopInset - viewModel.offset
             let origin = NSPoint(x: PrompterViewModel.textHorizontalPadding, y: top)
             let visible = NSRect(x: 0, y: -top, width: bounds.width, height: bounds.height)
             layout.draw(at: origin, visible: visible)

@@ -49,7 +49,8 @@ struct MeetingTabView: View {
                 Toggle("Responder automaticamente quando detectar uma pergunta", isOn: $meeting.autoAnswer)
                     .toggleStyle(.checkbox)
                     .font(.system(size: 12))
-                Toggle("Mostrar a resposta no prompter", isOn: $meeting.showAnswerInPrompter)
+                Toggle("Mostrar respostas no prompter", isOn: $meeting.showAnswerInPrompter)
+                    .help("Quando chega uma resposta, o prompter mostra a pergunta e a resposta no lugar do roteiro (o roteiro volta à mesma posição pelo botão de respostas, pela tecla R ou por ⌃⌥R)")
                     .toggleStyle(.checkbox)
                     .font(.system(size: 12))
 

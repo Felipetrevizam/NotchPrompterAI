@@ -300,7 +300,15 @@ final class MeetingAssistant: ObservableObject {
         guard !question.isEmpty else { return }
         let apiKey = APIKeyStore.load()
         if provider == .api, apiKey == nil {
+            // O erro aparece junto da pergunta (no prompter e na aba Reunião), não só no status.
             status = ClaudeClient.ClientError.missingKey.localizedDescription
+            answerTask?.cancel()
+            finishStreamingAnswer()
+            var failed = Answer(question: question)
+            failed.isStreaming = false
+            failed.warning = status
+            answers.insert(failed, at: 0)
+            currentAnswer = failed
             return
         }
 
