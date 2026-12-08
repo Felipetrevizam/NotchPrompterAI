@@ -117,6 +117,10 @@ struct MenuContent: View {
 
         Toggle("Mostrar [comentários]", isOn: $viewModel.showAnnotations)
 
+        Button(viewModel.answerMode ? "Voltar ao roteiro" : "Mostrar respostas no prompter") {
+            viewModel.toggleAnswerMode()
+        }
+
         Button("Importar apresentação…") {
             viewModel.chooseAndImportPresentation()
         }

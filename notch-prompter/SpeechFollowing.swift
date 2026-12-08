@@ -177,7 +177,7 @@ extension PrompterViewModel {
         wordsSinceAdvance = 0
         readCharacterCount = aligner.characterOffset(forPosition: aligner.position)
         // Logo depois de uma rolagem manual, não puxa o texto de volta (a pausa termina sozinha).
-        if !isFollowHeld { scrollToReadPosition() }
+        if !isFollowHeld && !answerMode { scrollToReadPosition() }
     }
 
     /// Põe na linha de leitura a linha que está sendo falada.
@@ -194,6 +194,7 @@ extension PrompterViewModel {
     /// Caractere do roteiro que está na linha de leitura agora (ou onde a rolagem em curso vai parar).
     var characterAtReadingLine: Int {
         if followSpeech, readCharacterCount > 0 { return readCharacterCount }
+        if answerMode { return scriptLayout.scriptOffset(atY: savedScriptOffset ?? 0) }
         return preparedLayout().scriptOffset(atY: navigationBase)
     }
 
@@ -212,12 +213,14 @@ extension PrompterViewModel {
     }
 
     func goToNextSlide() -> Int? {
+        if answerMode { showScript() }
         guard let marker = ScriptMarkers.next(after: characterAtReadingLine, in: scriptBaseText) else { return nil }
         jump(toCharacter: speechStart(ofMarkerAt: marker.offset))
         return marker.number
     }
 
     func goToPreviousSlide() -> Int? {
+        if answerMode { showScript() }
         guard let marker = ScriptMarkers.previous(before: characterAtReadingLine, in: scriptBaseText) else { return nil }
         jump(toCharacter: speechStart(ofMarkerAt: marker.offset))
         return marker.number

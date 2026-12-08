@@ -11,6 +11,15 @@ enum ScrollSelfTest {
 
     static func runIfRequested(_ vm: PrompterViewModel) {
         let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "--self-test-answers"), i + 2 < args.count {
+            let deck = URL(fileURLWithPath: args[i + 1])
+            let folder = URL(fileURLWithPath: args[i + 2], isDirectory: true)
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                await runAnswers(vm, deck: deck, folder: folder)
+            }
+            return
+        }
         guard let i = args.firstIndex(of: "--self-test-scroll"), i + 1 < args.count else { return }
         let url = URL(fileURLWithPath: args[i + 1])
         Task { @MainActor in
@@ -187,4 +196,101 @@ enum ScrollSelfTest {
     }
 
     private static var args: [String] { ProcessInfo.processInfo.arguments }
+
+    /// `--self-test-answers <deck.pptx> <pasta>`: perguntas reais pelo Claude Code com a pasta
+    /// como base, respostas no prompter, navegação entre respostas, volta ao roteiro e erro.
+    static func runAnswers(_ vm: PrompterViewModel, deck: URL, folder: URL) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let meeting = vm.meeting
+        vm.followSpeech = false
+        vm.slideSyncEnabled = false
+        vm.showAnnotations = true
+        vm.fontSize = 14
+        vm.prompterHeight = 150
+        meeting.showAnswerInPrompter = true
+        meeting.provider = .claudeCode
+        do { note(try await vm.importPresentation(from: deck)) } catch { check(false, "importar: \(error)") }
+        meeting.setKnowledgeFolder(folder)
+        await settle(4)
+        note("base: \(meeting.knowledgeSummary)")
+        vm.moveLines(9); await settle(1)
+        let scriptOffset = vm.offset
+        let scriptLine = lineAtReading(vm)
+        note(String(format: "roteiro na linha \"%@\" (offset %.1f)", scriptLine, scriptOffset))
+        snapshot(prompterWindow, "a0-roteiro")
+
+        // 1) Pergunta digitada: o prompter vira respostas sozinho, com "Pensando…" e depois o texto.
+        meeting.ask("Quanto caíram as paradas no piloto e em quanto tempo?")
+        await settle(0.4)
+        check(vm.answerMode, "pergunta abre o modo respostas")
+        check(vm.answerDisplayText.contains("Pensando…") || !(vm.shownAnswer?.text.isEmpty ?? true), "mostra Pensando… antes da primeira palavra")
+        snapshot(prompterWindow, "a1-pensando")
+        var sawStreaming = false
+        for i in 0..<120 {
+            await settle(0.5)
+            if let a = vm.shownAnswer, a.isStreaming, !a.text.isEmpty, !sawStreaming {
+                sawStreaming = true
+                snapshot(prompterWindow, "a2-chegando")
+                note("chegando aos \(Double(i + 1) * 0.5) s: \(a.text.count) caracteres")
+            }
+            if vm.shownAnswer?.isStreaming == false { break }
+        }
+        let first = vm.shownAnswer
+        note("resposta 1: aviso=\(first?.warning ?? "-") texto=\(first?.text.prefix(300) ?? "")")
+        check(first?.warning == nil && (first?.text.contains("32") == true || first?.text.lowercased().contains("trinta") == true),
+              "resposta 1 usa a base (32%)")
+        check(sawStreaming, "texto chegou em streaming no prompter")
+        snapshot(prompterWindow, "a3-resposta1")
+
+        // Rolar uma resposta longa no prompter pequeno.
+        vm.moveLines(3); await settle(0.8)
+        check(vm.offset > 0 && vm.offset <= vm.maxOffset + 0.01, String(format: "rola a resposta: offset %.1f de %.1f", vm.offset, vm.maxOffset))
+        snapshot(prompterWindow, "a4-resposta1-rolada")
+
+        // 2) Pergunta prevista (como o MCP add_expected_qa) e depois perguntada.
+        meeting.addExpectedQA(question: "Qual é o próximo passo do projeto?",
+                              answer: "Levar o sistema para as outras três fábricas até o fim do ano que vem.")
+        await settle(1)
+        meeting.ask("Qual é o próximo passo do projeto?")
+        await settle(0.5)
+        check(vm.answerIndex == 0 && vm.offset == 0, "resposta nova vem no topo")
+        for _ in 0..<120 { await settle(0.5); if vm.shownAnswer?.isStreaming == false { break } }
+        let second = vm.shownAnswer
+        note("resposta 2: aviso=\(second?.warning ?? "-") texto=\(second?.text.prefix(300) ?? "")")
+        check(second?.text.lowercased().contains("fábricas") == true || second?.text.lowercased().contains("fabricas") == true,
+              "resposta prevista usada")
+        snapshot(prompterWindow, "a5-resposta2")
+
+        // Navegar entre respostas.
+        vm.showOlderAnswer(1); await settle(0.4)
+        check(vm.shownAnswer?.id == first?.id, "‹ volta para a resposta anterior")
+        snapshot(prompterWindow, "a6-anterior")
+        vm.showOlderAnswer(-1); await settle(0.4)
+        check(vm.shownAnswer?.id == second?.id, "› vai para a mais nova")
+
+        // Voltar ao roteiro, exatamente onde estava.
+        vm.showScript(); await settle(0.6)
+        check(!vm.answerMode && abs(vm.offset - scriptOffset) < 0.6 && lineAtReading(vm) == scriptLine,
+              String(format: "volta ao roteiro: offset %.1f (antes %.1f), \"%@\"", vm.offset, scriptOffset, lineAtReading(vm)))
+        snapshot(prompterWindow, "a7-roteiro-de-volta")
+
+        // 3) Erro do provedor aparece no prompter.
+        if APIKeyStore.load() == nil {
+            meeting.provider = .api
+            meeting.ask("Pergunta sem chave")
+            await settle(0.6)
+            check(vm.answerMode && vm.answerDisplayText.contains("Não consegui responder"), "erro aparece no prompter: \(vm.answerDisplayText.suffix(120))")
+            snapshot(prompterWindow, "a8-erro")
+            meeting.provider = .claudeCode
+        } else {
+            note("há chave da API: teste de erro sem chave pulado")
+        }
+        vm.toggleAnswerMode(); await settle(0.3)
+        check(!vm.answerMode, "R volta ao roteiro")
+        snapshot(sidePanelWindow, "a9-painel")
+
+        note(failures == 0 ? "TUDO OK" : "\(failures) FALHA(S)")
+        try? log.joined(separator: "\n").write(to: dir.appendingPathComponent("relatorio-respostas.txt"), atomically: true, encoding: .utf8)
+        if args.contains("--quit-after-test") { NSApp.terminate(nil) }
+    }
 }

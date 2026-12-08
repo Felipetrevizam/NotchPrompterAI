@@ -155,7 +155,10 @@ struct SidePanelView: View {
             }
             GridRow {
                 ListenButton(viewModel: viewModel)
-                    .gridCellColumns(2)
+                PanelButton(viewModel.answerMode ? "doc.plaintext" : "text.bubble",
+                            viewModel.answerMode ? "Voltar ao roteiro, onde estava (R)"
+                                                 : "Mostrar as respostas do Claude no prompter (R)",
+                            active: viewModel.answerMode) { viewModel.toggleAnswerMode() }
             }
         }
         }
@@ -220,7 +223,7 @@ private struct ListenButton: View {
                 .scaleEffect(1 + 0.12 * level)
                 .opacity(state == .starting ? 0.6 : 1)
         }
-        .frame(width: 77, height: 36)
+        .frame(width: 36, height: 36)
         .animation(.easeOut(duration: 0.12), value: level)
         .contentShape(Rectangle())
         .gesture(
