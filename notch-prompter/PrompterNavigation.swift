@@ -14,8 +14,23 @@ extension PrompterViewModel {
     /// Quanto tempo o "Seguir minha fala" espera depois de uma rolagem manual.
     static let followHoldSeconds: CFTimeInterval = 2.5
 
-    /// Altura onde fica a linha que está sendo lida.
-    var readingLineY: CGFloat { (viewportHeight > 0 ? viewportHeight : prompterHeight) / 3 }
+    /// Onde o conteúdo pode começar, do topo do prompter: abaixo da câmera, com folga.
+    var topClearance: CGFloat { CameraArea.topClearance(hiddenHeight: cameraHiddenHeight) }
+
+    /// Altura onde fica a linha que está sendo lida (nunca atrás da câmera).
+    var readingLineY: CGFloat { max((viewportHeight > 0 ? viewportHeight : prompterHeight) / 3, topClearance) }
+
+    /// Altura mínima para ler com folga: o topo livre, o cabeçalho das respostas e 4 linhas.
+    var minimumUsefulPrompterHeight: CGFloat {
+        CameraArea.minimumUsefulHeight(topClearance: topClearance, headerHeight: Self.answerHeaderHeight,
+                                       lineHeight: max(scriptLayout.lineHeight, CGFloat(fontSize) * 1.25 + CGFloat(lineHeight)))
+    }
+
+    /// Altura do degradê do topo, que começa logo abaixo da faixa da câmera e termina antes da
+    /// linha de leitura (a linha lida nunca fica esmaecida).
+    var effectiveTopFadeHeight: CGFloat {
+        min(CGFloat(topFadeHeight), max(readingLineY - topClearance - 2, 0))
+    }
 
     var visibleHeight: CGFloat { viewportHeight > 0 ? viewportHeight : prompterHeight }
 

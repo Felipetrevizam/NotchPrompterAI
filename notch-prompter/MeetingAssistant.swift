@@ -488,6 +488,16 @@ final class MeetingAssistant: ObservableObject {
         warmCache()
     }
 
+    /// Teste: põe uma resposta pronta na lista (sem chamar o Claude).
+    func insertAnswerForTest(question: String, text: String, streaming: Bool = false, warning: String? = nil) {
+        var answer = Answer(question: question)
+        answer.text = text
+        answer.isStreaming = streaming
+        answer.warning = warning
+        answers.insert(answer, at: 0)
+        currentAnswer = answer
+    }
+
     /// Há uma resposta chegando agora.
     var isAnswering: Bool { currentAnswer?.isStreaming == true || answers.first?.isStreaming == true }
 

@@ -83,6 +83,11 @@ final class PrompterViewModel: ObservableObject {
     let scriptLayout = ScriptLayout()
     /// Diagramação das respostas do Claude (modo Respostas, AnswerMode.swift).
     let answerLayout = ScriptLayout()
+    /// Altura do topo do prompter que não aparece (câmera do MacBook e a borda acima da tela),
+    /// medida pela janela na tela atual (PrompterWindow). Fonte única do espaço do topo.
+    @Published var cameraHiddenHeight: CGFloat = 4
+    /// Largura da câmera na tela do prompter (0 sem câmera), para o status.
+    @Published var cameraWidth: CGFloat = 0
     /// O prompter mostra as respostas do Claude no lugar do roteiro.
     @Published var answerMode = false
     /// Resposta mostrada (0 = a mais recente).
@@ -235,6 +240,15 @@ final class PrompterViewModel: ObservableObject {
 
         setUpSpeechFollowing()
         setUpAnswerMode()
+        // A faixa da câmera mudou (outra tela, outra altura): rediagrama com o novo espaço do topo.
+        $cameraHiddenHeight.removeDuplicates().dropFirst()
+            .sink { [weak self] _ in
+                DispatchQueue.main.async {
+                    self?.scriptLayout.invalidateGeometry()
+                    self?.answerLayout.invalidateGeometry()
+                }
+            }
+            .store(in: &cancellables)
         setUpQuestionCapture()
         registerQuestionHotKey()
 

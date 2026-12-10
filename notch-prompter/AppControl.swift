@@ -105,7 +105,9 @@ extension PrompterViewModel {
                      + "; parar no silêncio: \(recorder.autoStop ? String(format: "%.1f s", recorder.silenceSeconds) : "não")"
                      + "; enviar sem confirmar: \(recorder.sendWithoutConfirm ? "sim" : "não")"
                      + (recorder.lastStopReason.isEmpty ? "" : "; última parada: \(recorder.lastStopReason)"))
-        lines.append("- Prompter mostra: \(answerMode ? "respostas" : "roteiro")")
+        lines.append("- Prompter mostra: \(answerMode ? "respostas" : "roteiro")"
+                     + "; topo livre \(Int(topClearance)) px (câmera e borda escondem \(Int(cameraHiddenHeight)) px"
+                     + (cameraWidth > 0 ? ", câmera de \(Int(cameraWidth)) px de largura)" : ", tela sem câmera)"))
         lines.append("- Barra de ferramentas: \(showToolbar ? "visível" : "oculta")")
         lines.append("- Respostas: \(meeting.provider.name)")
         lines.append("")

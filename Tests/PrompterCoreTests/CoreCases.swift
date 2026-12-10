@@ -32,6 +32,7 @@ enum CoreCases {
     """
 
     static let all: [(name: String, run: () throws -> Void)] = [
+        ("câmera: faixa escondida no topo do prompter", cameraArea),
         ("normalização remove acentos, pontuação e caixa", normalization),
         ("tokenização ignora colchetes e guarda posições", tokenization),
         ("levenshtein e igualdade aproximada", fuzzyEquality),
@@ -575,5 +576,35 @@ enum CoreCases {
     static func unwrap<T>(_ value: T?, file: StaticString = #fileID, line: UInt = #line) throws -> T {
         guard let value else { throw CheckFailure(description: "\(file):\(line): valor nulo") }
         return value
+    }
+
+    /// Medidas reais do MacBook Air 13" (1470×956, câmera 32 pt, áreas 646 e 645 pt) e o prompter
+    /// de 210×180 centralizado, 4 pt acima da borda.
+    static func cameraArea() throws {
+        let screen = CGRect(x: 0, y: 0, width: 1470, height: 956)
+        let camera = CameraArea.cameraRect(screenFrame: screen, safeAreaTop: 32, leftAreaWidth: 646, rightAreaWidth: 645)
+        try check(camera != nil, "tem câmera")
+        try checkEqual(camera!.minX, 646)
+        try checkEqual(camera!.width, 179)
+        try checkEqual(camera!.minY, 924)
+        let window = CGRect(x: 630, y: 956 - 180 + 4, width: 210, height: 180)
+        let hidden = CameraArea.hiddenHeight(windowFrame: window, screenFrame: screen, camera: camera)
+        try checkEqual(hidden, 36) // 4 acima da tela + 32 da câmera
+        try checkEqual(CameraArea.topClearance(hiddenHeight: hidden), 40)
+        // Janela à esquerda, longe da câmera: só a borda acima da tela.
+        let left = CGRect(x: 20, y: 780, width: 210, height: 180)
+        try checkEqual(CameraArea.hiddenHeight(windowFrame: left, screenFrame: screen, camera: camera), 4)
+        try checkEqual(CameraArea.topClearance(hiddenHeight: 4), 8)
+        // Monitor externo sem câmera.
+        try check(CameraArea.cameraRect(screenFrame: screen, safeAreaTop: 0, leftAreaWidth: 0, rightAreaWidth: 0) == nil, "sem câmera")
+        try checkEqual(CameraArea.hiddenHeight(windowFrame: window, screenFrame: screen, camera: nil), 4)
+        // Tela de outra origem (segundo monitor acima): coordenadas absolutas.
+        let upper = CGRect(x: 163, y: 956, width: 1512, height: 982)
+        let cam2 = CameraArea.cameraRect(screenFrame: upper, safeAreaTop: 38, leftAreaWidth: 662, rightAreaWidth: 662)!
+        try checkEqual(cam2.minX, 825)
+        let w2 = CGRect(x: 163 + 650, y: 956 + 982 - 150 + 4, width: 210, height: 150)
+        try checkEqual(CameraArea.hiddenHeight(windowFrame: w2, screenFrame: upper, camera: cam2), 42)
+        // Altura útil: 40 + 26 + 4 × 22 = 154 → 160.
+        try checkEqual(CameraArea.minimumUsefulHeight(topClearance: 40, headerHeight: 26, lineHeight: 22), 160)
     }
 }
