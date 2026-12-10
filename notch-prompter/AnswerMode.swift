@@ -43,7 +43,8 @@ extension PrompterViewModel {
 
     /// Margem de cima do texto: no roteiro, a linha de leitura; nas respostas, logo abaixo do
     /// cabeçalho com a pergunta, para a resposta começar no alto mesmo num prompter baixo.
-    var textTopInset: CGFloat { answerMode ? Self.answerHeaderHeight : readingLineY }
+    /// Nas respostas, o cabeçalho fica logo abaixo da câmera, e o texto logo abaixo dele.
+    var textTopInset: CGFloat { answerMode ? topClearance + Self.answerHeaderHeight : readingLineY }
     static let answerHeaderHeight: CGFloat = 26
 
     /// Pergunta numa linha, para o cabeçalho.

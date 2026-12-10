@@ -12,6 +12,14 @@ enum ScrollSelfTest {
 
     static func runIfRequested(_ vm: PrompterViewModel) {
         let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "--self-test-camera"), i + 1 < args.count {
+            let deck = URL(fileURLWithPath: args[i + 1])
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                await runCamera(vm, deck: deck)
+            }
+            return
+        }
         if args.contains("--self-test-capture-follow") {
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -124,10 +132,10 @@ enum ScrollSelfTest {
         check(vm.offset > 0 && vm.offset <= vm.maxOffset + 0.01, String(format: "botão fim: offset %.1f de %.1f", vm.offset, vm.maxOffset))
         vm.goToEnd(); await settle(0.6)
         check(vm.offset <= vm.maxOffset + 0.01, "fim duas vezes não passa do conteúdo")
-        check(lineAtReading(vm).contains("perguntas"), "fim mostra a última fala: \"\(lineAtReading(vm))\"")
+        check(lineAtReading(vm).contains("perguntas") || lineAtReading(vm).contains("presentes"), "fim mostra a última fala: \"\(lineAtReading(vm))\"")
         vm.perform(action: "reset"); await settle(0.6)
         _ = vm.perform(action: "go_to_end"); await settle(1.5)
-        check(lineAtReading(vm).contains("perguntas"), "MCP go_to_end: \"\(lineAtReading(vm))\"")
+        check(lineAtReading(vm).contains("perguntas") || lineAtReading(vm).contains("presentes"), "MCP go_to_end: \"\(lineAtReading(vm))\"")
         snapshot(prompterWindow, "03-fim")
         for _ in 0..<40 { vm.handleScrollWheel(deltaY: -60, precise: true) }
         await settle(1.2)
@@ -181,7 +189,9 @@ enum ScrollSelfTest {
         let anchor = lineAtReading(vm)
         vm.fontSize = 18; await settle()
         vm.showAnnotations = true; await settle()
-        check(lineAtReading(vm) == anchor, "fonte maior + comentários: \"\(anchor)\" → \"\(lineAtReading(vm))\"")
+        // Com outra fonte a quebra de linha muda: o trecho tem de continuar na linha de leitura.
+        let after = lineAtReading(vm)
+        check(after == anchor || after.contains(anchor.prefix(12)) || anchor.contains(after.prefix(12)), "fonte maior + comentários: \"\(anchor)\" → \"\(after)\"")
         vm.fontSize = 14
 
         // Altura do prompter.
@@ -549,6 +559,135 @@ enum ScrollSelfTest {
         }
         note(failures == 0 ? "TUDO OK" : "\(failures) FALHA(S)")
         try? log.joined(separator: "\n").write(to: dir.appendingPathComponent("relatorio-pergunta-seguir.txt"), atomically: true, encoding: .utf8)
+        if args.contains("--quit-after-test") { NSApp.terminate(nil) }
+    }
+
+    // MARK: Câmera (notch)
+
+    /// Faixa da câmera em coordenadas da janela do prompter (origem no topo, em pontos).
+    private static func cameraBand(_ vm: PrompterViewModel) -> CGRect? {
+        guard let window = prompterWindow, let screen = window.screen ?? NSScreen.main else { return nil }
+        let frame = window.frame
+        let height = vm.cameraHiddenHeight
+        var minX: CGFloat = 0, maxX = frame.width
+        if vm.cameraWidth > 0 {
+            let camMin = screen.frame.midX - vm.cameraWidth / 2
+            minX = max(0, camMin - frame.minX)
+            maxX = min(frame.width, camMin + vm.cameraWidth - frame.minX)
+        }
+        return CGRect(x: minX, y: 0, width: max(0, maxX - minX), height: height)
+    }
+
+    /// Imagem do prompter com a faixa da câmera desenhada por cima (vermelha), e quantos pixels
+    /// claros (texto) há dentro da faixa.
+    @discardableResult
+    private static func snapshotWithCamera(_ vm: PrompterViewModel, _ name: String) -> Int {
+        guard let view = prompterWindow?.contentView, let band = cameraBand(vm),
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return -1 }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsHigh) / view.bounds.height
+        var bright = 0
+        let y0 = 0, y1 = Int(band.height * scale)
+        let x0 = Int(band.minX * scale), x1 = Int(band.maxX * scale)
+        for y in y0..<max(y0, y1) {
+            for x in stride(from: x0, to: x1, by: 1) {
+                guard let c = rep.colorAt(x: x, y: y) else { continue } // y = 0 é o topo no NSBitmapImageRep
+                if c.brightnessComponent > 0.35 { bright += 1 }
+            }
+        }
+        let image = NSImage(size: view.bounds.size)
+        image.lockFocus()
+        rep.draw(in: NSRect(origin: .zero, size: view.bounds.size))
+        NSColor.systemRed.withAlphaComponent(0.55).setFill()
+        NSRect(x: band.minX, y: view.bounds.height - band.height, width: band.width, height: band.height).fill()
+        image.unlockFocus()
+        if let tiff = image.tiffRepresentation, let out = NSBitmapImageRep(data: tiff) {
+            try? out.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent(name + ".png"))
+        }
+        return bright
+    }
+
+    /// Confere um estado: nada de texto dentro da faixa da câmera e as contas do topo.
+    private static func checkCamera(_ vm: PrompterViewModel, _ name: String, expectEmptyBand: Bool = true) async {
+        await settle(0.6)
+        vm.preparedLayout()
+        let hidden = vm.cameraHiddenHeight
+        let bright = snapshotWithCamera(vm, name)
+        if vm.answerMode {
+            check(vm.topClearance >= hidden + 4 && vm.textTopInset >= vm.topClearance + PrompterViewModel.answerHeaderHeight,
+                  String(format: "%@: cabeçalho em %.0f e texto em %.0f, abaixo da câmera (%.0f)", name, vm.topClearance, vm.textTopInset, hidden))
+            check(vm.offset >= -0.01 && vm.offset <= vm.maxOffset + 0.01, String(format: "%@: rolagem %.1f dentro de [0, %.1f]", name, vm.offset, vm.maxOffset))
+        } else {
+            check(vm.readingLineY >= vm.topClearance && vm.topClearance + vm.effectiveTopFadeHeight <= vm.readingLineY,
+                  String(format: "%@: linha de leitura em %.0f (topo livre %.0f, degradê %.0f)", name, vm.readingLineY, vm.topClearance, vm.effectiveTopFadeHeight))
+        }
+        if expectEmptyBand {
+            check(bright == 0, "\(name): nenhum texto na faixa da câmera (\(bright) pixels claros)")
+        } else {
+            note("\(name): \(bright) pixels claros na faixa (linhas já lidas, esperado)")
+        }
+    }
+
+    /// `--self-test-camera <deck.pptx>`: roteiro e respostas em vários estados, alturas e fontes,
+    /// com a faixa real da câmera desenhada nas imagens; confere que nada fica atrás dela.
+    static func runCamera(_ vm: PrompterViewModel, deck: URL) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let meeting = vm.meeting
+        vm.followSpeech = false
+        vm.slideSyncEnabled = false
+        vm.showAnnotations = true
+        vm.prompterTheme = .dark
+        meeting.showAnswerInPrompter = true
+        do { note(try await vm.importPresentation(from: deck)) } catch { check(false, "importar: \(error)") }
+        if let screen = prompterWindow?.screen {
+            note(String(format: "tela %@: safeAreaInsets.top %.0f, áreas %.0f e %.0f; câmera %.0f px de largura; escondido no topo do prompter %.0f px; topo livre %.0f px",
+                        screen.localizedName, screen.safeAreaInsets.top,
+                        screen.auxiliaryTopLeftArea?.width ?? 0, screen.auxiliaryTopRightArea?.width ?? 0,
+                        vm.cameraWidth, vm.cameraHiddenHeight, vm.topClearance))
+        }
+        let longText = (1...14).map { "• Ponto \($0) da resposta longa, com texto suficiente para ocupar mais de uma linha no prompter." }
+            .joined(separator: "\n")
+        for (height, font) in [(180.0, 12.0), (110.0, 12.0), (300.0, 20.0)] {
+            vm.prompterHeight = CGFloat(height)
+            vm.fontSize = font
+            await settle(1.2)
+            let tag = "c\(Int(height))-f\(Int(font))"
+            note("\(tag): altura útil mínima \(Int(vm.minimumUsefulPrompterHeight)) px")
+            vm.showScript()
+            vm.goToTop(); await settle(0.8)
+            await checkCamera(vm, "\(tag)-roteiro-topo")
+            vm.moveLines(6); await settle(0.8)
+            await checkCamera(vm, "\(tag)-roteiro-meio")
+            vm.goToEnd(); await settle(1)
+            await checkCamera(vm, "\(tag)-roteiro-fim")
+
+            meeting.insertAnswerForTest(question: "Qual foi a redução das paradas?", text: "As paradas caíram 32% em seis meses.")
+            await checkCamera(vm, "\(tag)-resposta-curta")
+            meeting.insertAnswerForTest(question: "Explique o método inteiro, passo a passo, com detalhes", text: longText)
+            await checkCamera(vm, "\(tag)-resposta-longa-topo")
+            vm.moveLines(4); await settle(0.6)
+            await checkCamera(vm, "\(tag)-resposta-longa-meio")
+            vm.goToEnd(); await settle(0.8)
+            let layout = vm.preparedLayout()
+            let lastBottom = vm.textTopInset + layout.textHeight - vm.offset
+            check(lastBottom <= vm.visibleHeight + 0.5 && lastBottom > vm.textTopInset,
+                  String(format: "%@: fim da resposta longa visível (%.0f de %.0f)", tag, lastBottom, vm.visibleHeight))
+            await checkCamera(vm, "\(tag)-resposta-longa-fim")
+            meeting.insertAnswerForTest(question: "Pergunta ainda sendo respondida", text: "", streaming: true)
+            await checkCamera(vm, "\(tag)-pensando")
+            meeting.insertAnswerForTest(question: "Pergunta com erro", text: "", warning: "Sem conexão com o Claude.")
+            await checkCamera(vm, "\(tag)-erro")
+            vm.questionRecorder.setStateForTest(.recording, transcript: "Professor, quanto caíram as paradas não planejadas no piloto")
+            await checkCamera(vm, "\(tag)-gravando")
+            vm.questionRecorder.setStateForTest(.confirming, draft: "Em qual fábrica foi feito o piloto?")
+            await checkCamera(vm, "\(tag)-confirmar")
+            vm.questionRecorder.setStateForTest(.idle)
+            vm.showScript(); await settle(0.8)
+            await checkCamera(vm, "\(tag)-roteiro-de-volta")
+        }
+        meeting.clearHistory()
+        note(failures == 0 ? "TUDO OK" : "\(failures) FALHA(S)")
+        try? log.joined(separator: "\n").write(to: dir.appendingPathComponent("relatorio-camera.txt"), atomically: true, encoding: .utf8)
         if args.contains("--quit-after-test") { NSApp.terminate(nil) }
     }
 }

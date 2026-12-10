@@ -178,13 +178,18 @@ struct PrompterContentView: View {
 
             // Fade overlays
             VStack(spacing: 0) {
+                // Faixa da câmera (e a borda acima da tela): fundo opaco, para nenhum texto ficar
+                // atrás dela nem aparecer pelos lados; o degradê começa logo abaixo.
+                viewModel.prompterTheme.backgroundColor
+                    .frame(height: viewModel.topClearance)
+                    .allowsHitTesting(false)
                 if viewModel.enableTopFade && !viewModel.answerMode {
                     LinearGradient(
                         gradient: Gradient(colors: [viewModel.prompterTheme.fadeColor, .clear]),
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    .frame(height: viewModel.topFadeHeight)
+                    .frame(height: viewModel.effectiveTopFadeHeight)
                     .allowsHitTesting(false)
                 }
 
@@ -208,7 +213,8 @@ struct PrompterContentView: View {
                     ProgressBarView(
                         currentOffset: viewModel.offset,
                         totalHeight: viewModel.maxOffset,
-                        theme: viewModel.prompterTheme
+                        theme: viewModel.prompterTheme,
+                        topInset: max(0, viewModel.topClearance - 8)
                     )
                 }
             }
@@ -362,8 +368,11 @@ struct AnswerHeaderView: View {
             .padding(.leading, 12)
             .padding(.trailing, 14)
             .frame(height: PrompterViewModel.answerHeaderHeight)
-            .background(viewModel.prompterTheme.backgroundColor)
             .foregroundStyle(viewModel.prompterTheme.textColor.opacity(0.85))
+            // A faixa da câmera fica acima do cabeçalho; o fundo opaco cobre as duas, para o texto
+            // que rola para cima sumir ali e não aparecer pelos lados da câmera.
+            .padding(.top, viewModel.topClearance)
+            .background(viewModel.prompterTheme.backgroundColor)
             Spacer()
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -386,6 +395,7 @@ struct ProgressBarView: View {
     let currentOffset: CGFloat
     let totalHeight: CGFloat
     let theme: PrompterTheme
+    var topInset: CGFloat = 0
 
     private var progress: Double {
         guard totalHeight > 0 else { return 0 }
@@ -408,6 +418,7 @@ struct ProgressBarView: View {
         .padding(.trailing, 6)
         .padding(.bottom, 8)
         .padding(.vertical, 8)
+        .padding(.top, topInset)
         .allowsHitTesting(false)
     }
 }

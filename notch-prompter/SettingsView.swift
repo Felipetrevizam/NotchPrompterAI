@@ -691,6 +691,8 @@ struct LayoutTabView: View {
                     unit: "px"
                 )
 
+                CameraSpaceNote(viewModel: viewModel)
+
                 Divider()
 
                 Text("Position")
@@ -949,6 +951,33 @@ struct SettingSlider: View {
                 }
             }
             Slider(value: $value, in: range, step: step)
+        }
+    }
+}
+
+/// Espaço do topo tomado pela câmera e aviso quando sobra pouca altura para ler.
+private struct CameraSpaceNote: View {
+    @ObservedObject var viewModel: PrompterViewModel
+
+    var body: some View {
+        let minimum = viewModel.minimumUsefulPrompterHeight
+        VStack(alignment: .leading, spacing: 4) {
+            Text(viewModel.cameraWidth > 0
+                 ? "O texto começa \(Int(viewModel.topClearance)) px abaixo do topo, para não ficar atrás da câmera (\(Int(viewModel.cameraHiddenHeight - 4)) × \(Int(viewModel.cameraWidth)) px nesta tela)."
+                 : "Esta tela não tem câmera na borda; o texto começa \(Int(viewModel.topClearance)) px abaixo do topo.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if viewModel.prompterHeight < minimum {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text("Com esta altura sobram menos de 4 linhas abaixo da câmera nas respostas.")
+                        .font(.system(size: 11))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Usar \(Int(minimum)) px") { viewModel.prompterHeight = minimum }
+                        .controlSize(.small)
+                }
+            }
         }
     }
 }

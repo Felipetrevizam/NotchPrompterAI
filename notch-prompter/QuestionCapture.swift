@@ -328,6 +328,13 @@ final class QuestionRecorder: ObservableObject {
         }
     }
 
+    /// Teste: mostra um estado sem gravar de verdade.
+    func setStateForTest(_ phase: Phase, transcript: String = "", draft: String = "") {
+        self.transcript = transcript
+        self.draft = draft
+        self.phase = phase
+    }
+
     /// Esquece o problema mostrado (depois de abrir os Ajustes).
     func clearProblem() {
         if issue != nil { phase = .idle }
