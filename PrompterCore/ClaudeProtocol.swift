@@ -15,7 +15,8 @@ public enum ClaudeProtocol {
     Regras:
     - Responda somente com base na BASE DE CONHECIMENTO abaixo (documentos, contexto colado pela pessoa e, \
     se houver, uma conversa anterior dela com o Claude). Não invente números, nomes, prazos ou preços.
-    - Formato: de 2 a 4 tópicos curtos (no máximo ~15 palavras cada), começando com "• ". Sem introdução, sem conclusão, sem títulos.
+    - Formato: de 2 a 4 tópicos curtos (no máximo ~15 palavras cada), começando com "• ". O limite de 4 vale também \
+    para pergunta longa ou com várias partes: responda cada parte em um tópico e deixe de fora o que não foi perguntado. Sem introdução, sem conclusão, sem títulos, sem negrito nem outra marcação.
     - Cite a fonte de cada tópico no fim dele, entre colchetes, com o nome do arquivo: [arquivo.pdf]. \
     Para o texto colado use [contexto], para a conversa anterior use [conversa], para notas use [nota] \
     e para perguntas previstas use [prevista].

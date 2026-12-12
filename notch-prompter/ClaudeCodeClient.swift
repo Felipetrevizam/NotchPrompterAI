@@ -12,17 +12,14 @@ import PrompterCore
 final class ClaudeCodeClient {
     enum ClientError: LocalizedError {
         case notInstalled
-        case notLoggedIn(String)
-        case failed(String)
+        case failure(ClaudeCodeFailure)
 
         var errorDescription: String? {
             switch self {
             case .notInstalled:
                 return "Não encontrei o Claude Code neste Mac. Instale-o e rode `claude` no Terminal para fazer login."
-            case .notLoggedIn(let detail):
-                return "O Claude Code não está logado. Rode `claude` no Terminal e faça login. (\(detail.prefix(160)))"
-            case .failed(let detail):
-                return "O Claude Code falhou: \(detail.prefix(300))"
+            case .failure(let failure):
+                return failure.message()
             }
         }
     }
@@ -30,6 +27,10 @@ final class ClaudeCodeClient {
     enum Event {
         case text(String)
         case stop(String)
+        /// Sem conexão: tentando de novo (o texto parcial, se havia, vai ser refeito).
+        case reconnecting
+        /// Nenhuma palavra ainda, sem erro.
+        case slow
     }
 
     /// Aliases aceitos pelo `claude --model`.
@@ -53,6 +54,20 @@ final class ClaudeCodeClient {
     private var onEvent: ((Event) -> Void)?
     private var onDone: ((Error?) -> Void)?
     private var sawText = false
+    /// Pergunta em andamento, para reenviar a um processo novo.
+    private var pending: (message: Data, model: String, systemPrompt: String)?
+    private var askedAt = Date()
+    private var retriedAfterCrash = false
+    private var limitResetsAt: Date?
+    /// Muda a cada pergunta: invalida os avisos de demora da anterior.
+    private var askNumber = 0
+    private let slowAfter: TimeInterval = 25
+    private let giveUpAfter: TimeInterval = 75
+
+    init() {
+        // Escrever para um processo que acabou de morrer derrubaria o app com SIGPIPE.
+        signal(SIGPIPE, SIG_IGN)
+    }
 
     // MARK: Localizar o binário
 
@@ -84,6 +99,9 @@ final class ClaudeCodeClient {
     }
 
     private lazy var binary: String? = Self.locateBinary()
+
+    /// Autoteste: processos novos ficam sem internet.
+    static var simulateOffline = false
 
     var isAvailable: Bool { binary != nil }
 
@@ -121,17 +139,57 @@ final class ClaudeCodeClient {
             self.onDone = onDone
             busy = true
             sawText = false
+            retriedAfterCrash = false
+            askedAt = Date()
+            askNumber += 1
+            watch(askNumber)
             questionsInSession += 1
             let message: [String: Any] = ["type": "user", "message": ["role": "user", "content": userText]]
             guard let data = try? JSONSerialization.data(withJSONObject: message) else { return }
+            let line = data + Data("\n".utf8)
+            pending = (line, model, systemPrompt)
             do {
-                try stdinHandle?.write(contentsOf: data + Data("\n".utf8))
+                try stdinHandle?.write(contentsOf: line)
             } catch {
-                finish(error: ClientError.failed("não consegui enviar a pergunta (\(error.localizedDescription))"))
-                terminate()
+                resendOrFail(.other("não recebeu a pergunta"))
             }
         }
     }
+
+    /// Reenvia a pergunta a um processo novo. Devolve false se não deu para abrir.
+    private func resend() -> Bool {
+        guard busy, let pending else { return false }
+        do {
+            try ensureSession(model: pending.model, systemPrompt: pending.systemPrompt, forceRestart: true)
+            try stdinHandle?.write(contentsOf: pending.message)
+            questionsInSession = 1
+            return true
+        } catch { return false }
+    }
+
+    private func resendOrFail(_ failure: ClaudeCodeFailure) {
+        if failure.isTransient, !sawText, !retriedAfterCrash {
+            retriedAfterCrash = true
+            if resend() { return }
+        }
+        finish(error: ClientError.failure(failure))
+        terminate()
+    }
+
+    /// Sem isto, uma rede que não responde deixava "Pensando…" por minutos.
+    private func watch(_ number: Int) {
+        queue.asyncAfter(deadline: .now() + slowAfter) { [weak self] in
+            guard let self, self.busy, self.askNumber == number, !self.sawText else { return }
+            self.emit(.slow)
+        }
+        queue.asyncAfter(deadline: .now() + giveUpAfter) { [weak self] in
+            guard let self, self.busy, self.askNumber == number, !self.sawText else { return }
+            self.finish(error: ClientError.failure(.offline))
+            self.terminate()
+        }
+    }
+
+    func restartForTest() { queue.async { [self] in terminate() } }
 
     func cancel() {
         queue.async { [self] in
@@ -178,6 +236,10 @@ final class ClaudeCodeClient {
         let binDir = (binary as NSString).deletingLastPathComponent
         env["PATH"] = [binDir, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", env["PATH"] ?? ""]
             .joined(separator: ":")
+        // Autotestes: sem internet (proxy que não existe) e sem login (configuração vazia).
+        let args = ProcessInfo.processInfo.arguments
+        if Self.simulateOffline { env["HTTPS_PROXY"] = "http://127.0.0.1:9" }
+        if args.contains("--fake-logout") { env["CLAUDE_CONFIG_DIR"] = dir.appendingPathComponent("sem-login").path }
         process.environment = env
 
         let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
@@ -206,7 +268,7 @@ final class ClaudeCodeClient {
                 self.stdinHandle = nil
                 if self.busy {
                     let detail = self.stderrTail.isEmpty ? "o processo terminou (código \(proc.terminationStatus))" : self.stderrTail
-                    self.finish(error: Self.classify(detail))
+                    self.resendOrFail(ClaudeCodeFailure.classify(detail, resetsAt: self.limitResetsAt))
                 }
             }
         }
@@ -255,29 +317,40 @@ final class ClaudeCodeClient {
         case "assistant":
             // Sem stream parcial (versões antigas do CLI): usa a mensagem completa.
             guard busy, !sawText, let message = json["message"] as? [String: Any],
+                  // "<synthetic>" é o próprio CLI avisando um erro (login, limite); o "result" traz a falha.
+                  message["model"] as? String != "<synthetic>",
                   let content = message["content"] as? [[String: Any]] else { return }
             let text = content.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined()
             if !text.isEmpty { sawText = true; emit(.text(text)) }
+        case "system":
+            guard busy, json["subtype"] as? String == "api_retry" else { return }
+            let attempt = json["attempt"] as? Int ?? 1
+            guard json["error_status"] as? Int == nil || attempt > 1 else { return }
+            sawText = false
+            emit(.reconnecting)
+            // O CLI espera cada vez mais entre as tentativas. Um processo novo volta logo que a
+            // internet voltar.
+            if attempt >= 5 {
+                if Date().timeIntervalSince(askedAt) > giveUpAfter || !resend() {
+                    finish(error: ClientError.failure(.offline))
+                    terminate()
+                }
+            }
+        case "rate_limit_event":
+            if let info = json["rate_limit_info"] as? [String: Any], let at = info["resetsAt"] as? Double {
+                limitResetsAt = Date(timeIntervalSince1970: at)
+            }
         case "result":
             guard busy else { return }
             if json["is_error"] as? Bool == true {
                 let detail = (json["result"] as? String) ?? (json["subtype"] as? String) ?? "erro"
-                finish(error: Self.classify(detail))
+                resendOrFail(ClaudeCodeFailure.classify(detail, resetsAt: limitResetsAt))
             } else {
                 finish(error: nil)
             }
         default:
             break
         }
-    }
-
-    private static func classify(_ detail: String) -> Error {
-        let lower = detail.lowercased()
-        if lower.contains("login") || lower.contains("log in") || lower.contains("not logged")
-            || lower.contains("invalid api key") || lower.contains("authentication") || lower.contains("oauth") {
-            return ClientError.notLoggedIn(detail)
-        }
-        return ClientError.failed(detail)
     }
 
     private func emit(_ event: Event) {
@@ -287,6 +360,15 @@ final class ClaudeCodeClient {
 
     private func finish(error: Error?) {
         busy = false
+        // Sessão cheia: já abre a próxima, para a pergunta seguinte não esperar o processo.
+        if error == nil, questionsInSession >= maxQuestionsPerSession, let pending {
+            let number = askNumber
+            queue.async { [self] in
+                guard !busy, askNumber == number else { return }
+                try? ensureSession(model: pending.model, systemPrompt: pending.systemPrompt, forceRestart: true)
+            }
+        }
+        pending = nil
         let done = onDone
         onEvent = nil
         onDone = nil

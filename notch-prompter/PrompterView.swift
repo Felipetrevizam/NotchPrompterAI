@@ -360,6 +360,10 @@ struct AnswerHeaderView: View {
                     button("chevron.right", help: "Resposta seguinte (mais nova)") { viewModel.showOlderAnswer(-1) }
                         .disabled(index == 0)
                 }
+                if let answer = viewModel.shownAnswer, answer.warning != nil, !answer.isStreaming,
+                   viewModel.questionRecorder.phase == .idle {
+                    button("arrow.clockwise", help: "Tentar de novo a mesma pergunta") { meeting.retry(answer) }
+                }
                 if viewModel.shownAnswer?.isStreaming == true {
                     ProgressView().controlSize(.mini).padding(.horizontal, 2)
                 }

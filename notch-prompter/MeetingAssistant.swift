@@ -38,6 +38,8 @@ final class MeetingAssistant: ObservableObject {
         var text: String = ""
         var isStreaming = true
         var warning: String?
+        /// Aviso passageiro enquanto a resposta não chega (reconectando, demorando).
+        var notice: String?
     }
 
     // MARK: Estado publicado
@@ -321,8 +323,11 @@ final class MeetingAssistant: ObservableObject {
         answerTask?.cancel()
         finishStreamingAnswer()
 
-        let previous = answers.suffix(3)
+        // As 3 mais recentes (a lista começa pela mais nova), em ordem cronológica: a plateia
+        // costuma emendar uma pergunta na anterior.
+        let previous = answers
             .filter { !$0.text.isEmpty && $0.warning == nil }
+            .prefix(3).reversed()
             .map { ClaudeProtocol.Exchange(question: $0.question, answer: $0.text) }
         let cutoff = Date().addingTimeInterval(-transcriptWindow)
         let recent = transcript.filter { $0.date >= cutoff }
@@ -342,7 +347,13 @@ final class MeetingAssistant: ObservableObject {
                            userText: userText) { [weak self] event in
                 switch event {
                 case .text(let chunk):
-                    self?.update(answerID) { $0.text += chunk }
+                    self?.update(answerID) { $0.text += chunk; $0.notice = nil }
+                case .reconnecting:
+                    self?.update(answerID) { $0.text = ""; $0.notice = "Sem conexão com o Claude. Tentando de novo…" }
+                case .slow:
+                    self?.update(answerID) {
+                        if $0.notice == nil { $0.notice = "Está demorando mais que o normal. Confira a internet." }
+                    }
                 case .stop(let reason):
                     if reason == "refusal" {
                         self?.update(answerID) { $0.warning = "O Claude recusou responder esta pergunta." }
@@ -351,6 +362,7 @@ final class MeetingAssistant: ObservableObject {
             } onDone: { [weak self] error in
                 self?.update(answerID) {
                     if let error { $0.warning = error.localizedDescription }
+                    $0.notice = nil
                     $0.isStreaming = false
                 }
             }
@@ -384,6 +396,12 @@ final class MeetingAssistant: ObservableObject {
                 self.update(answerID) { $0.isStreaming = false }
             }
         }
+    }
+
+    /// Refaz uma pergunta que falhou, no lugar dela.
+    func retry(_ answer: Answer) {
+        answers.removeAll { $0.id == answer.id }
+        ask(answer.question)
     }
 
     private func runDiagnosticQuestion(_ question: String) {
@@ -488,6 +506,9 @@ final class MeetingAssistant: ObservableObject {
         warmCache()
     }
 
+    /// Teste: fecha o processo do Claude, para o próximo abrir com o ambiente simulado.
+    func restartClaudeForTest() { codeClient.restartForTest() }
+
     /// Teste: põe uma resposta pronta na lista (sem chamar o Claude).
     func insertAnswerForTest(question: String, text: String, streaming: Bool = false, warning: String? = nil) {
         var answer = Answer(question: question)
@@ -527,7 +548,8 @@ final class MeetingAssistant: ObservableObject {
             await MainActor.run {
                 // Uma leitura mais lenta de uma pasta anterior não substitui a pasta escolhida depois.
                 guard let self, self.knowledgeFolder == folder else { return }
-                self.knowledgeBaseText = text
+                self.knowledgeBaseText = [text, Self.missingFilesNote(skipped + failures)].filter { !$0.isEmpty }
+                    .joined(separator: "\n\n")
                 self.isLoadingKnowledge = false
                 let words = text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
                 self.knowledgeFileCount = files.count
@@ -549,6 +571,15 @@ final class MeetingAssistant: ObservableObject {
     /// referência passava de 1 milhão de tokens e o Claude recusava todas as perguntas
     /// ("Prompt is too long").
     static let knowledgeCharacterBudget = 600_000
+
+    /// Nomes dos arquivos que ficaram de fora: sem isto o Claude não sabe que a referência existe e
+    /// não tem como avisar que não leu.
+    private static func missingFilesNote(_ names: [String]) -> String {
+        guard !names.isEmpty else { return "" }
+        return "### Arquivos da pasta sem o texto na base\n\nVocê só tem os nomes. Se a resposta depender do conteúdo de um deles, "
+            + "diga em uma linha que o texto desse arquivo não está na base.\n"
+            + names.prefix(250).map { "- \(String($0.prefix(120)))" }.joined(separator: "\n")
+    }
 
     /// Lê a pasta: primeiro os arquivos da pasta principal (documento principal, notas, perguntas), depois
     /// as subpastas, até o limite. Devolve texto, arquivos lidos, falhas e os que ficaram de fora.

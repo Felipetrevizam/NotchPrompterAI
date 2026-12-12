@@ -1,4 +1,5 @@
 import Foundation
+import PrompterCore
 import Speech
 import AVFoundation
 import CoreMedia
@@ -38,6 +39,13 @@ final class LiveTranscriber {
     private var restartTimer: Timer?
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
+    /// Usa o transcritor do macOS 26 quando o idioma está instalado. Quem precisa fechar frases por
+    /// conta própria ("Ouvir a reunião") fica no reconhecedor antigo.
+    var prefersStreaming = false
+    private var streaming: LiveSpeechSession?
+    private var streamingFailed = false
+    private var finishedSegments: [String] = []
+
     private var preferOnDevice = true
     private var taskStartedAt = Date()
     private var taskGotResult = false
@@ -66,10 +74,13 @@ final class LiveTranscriber {
         self.recognizer = recognizer
         preferOnDevice = true
         consecutiveFailures = 0
+        streamingFailed = false
         isRunning = true
         startTask()
         restartTimer = Timer.scheduledTimer(withTimeInterval: restartInterval, repeats: true) { [weak self] _ in
-            self?.restartTask(emitFinal: true)
+            // O transcritor novo não tem limite de um minuto.
+            guard let self, self.streaming == nil else { return }
+            self.restartTask(emitFinal: true)
         }
         return true
     }
@@ -83,6 +94,8 @@ final class LiveTranscriber {
         lock.lock()
         request?.endAudio()
         request = nil
+        streaming?.cancel()
+        streaming = nil
         lock.unlock()
         task?.cancel()
         task = nil
@@ -93,7 +106,7 @@ final class LiveTranscriber {
     /// depois da última parcial) e para. `completion` recebe o texto, na main thread.
     private var finishing: ((String) -> Void)?
     func finish(timeout: TimeInterval = 1.5, completion: @escaping (String) -> Void) {
-        guard isRunning, task != nil else {
+        guard isRunning, task != nil || streaming != nil else {
             let text = lastPartial
             stop()
             completion(text)
@@ -103,13 +116,15 @@ final class LiveTranscriber {
         finishing = { text in completion(text.isEmpty ? before : text) }
         restartTimer?.invalidate()
         restartTimer = nil
+        finishedSegments = []
         lock.lock()
         request?.endAudio()
+        streaming?.finish()
         lock.unlock()
         let myGeneration = generation
         DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
             guard let self, self.generation == myGeneration else { return }
-            self.completeFinishing(self.lastPartial)
+            self.completeFinishing((self.finishedSegments + [self.lastPartial]).filter { !$0.isEmpty }.joined(separator: " "))
         }
     }
 
@@ -127,12 +142,18 @@ final class LiveTranscriber {
     func restartRecognition(useServer: Bool = false, replay: Bool = false) {
         guard isRunning, finishing == nil else { return }
         // O modelo do próprio Mac às vezes fica mudo numa tarefa; o servidor da Apple é a reserva.
-        if useServer { preferOnDevice = false }
+        if useServer {
+            preferOnDevice = false
+            streamingFailed = true
+        }
         dropAudioUntilRestart = false
         restartTask(emitFinal: true)
         guard replay else { return }
         lock.lock()
-        for buffer in pcmHistory { request?.append(buffer) }
+        for buffer in pcmHistory {
+            request?.append(buffer)
+            streaming?.append(buffer)
+        }
         lock.unlock()
         onDiagnostic?("áudio guardado reenviado")
     }
@@ -143,7 +164,9 @@ final class LiveTranscriber {
     var keepsHistory = false {
         didSet { clearHistory() }
     }
-    private let historySeconds: Double = 120
+    /// Um pouco mais que a gravação mais longa (`QuestionRecorder.maxDuration`): cortar o começo
+    /// desligaria a releitura da pergunta inteira.
+    private let historySeconds: Double = 660
     private var historyTruncated = false
     private var pcmHistory: [AVAudioPCMBuffer] = []
     private var historyDuration: Double = 0
@@ -184,20 +207,44 @@ final class LiveTranscriber {
 
     @available(macOS 26, *)
     private static func accurateText(of buffers: [AVAudioPCMBuffer], locale: Locale) async throws -> String? {
-        guard SpeechTranscriber.isAvailable, let source = buffers.first?.format else { return nil }
+        guard SpeechTranscriber.isAvailable else { return nil }
         // Só com o modelo já instalado: no meio da reunião não é hora de baixar nada.
         let id = locale.identifier(.bcp47)
         guard let installed = await SpeechTranscriber.installedLocales.first(where: { $0.identifier(.bcp47) == id }) else { return nil }
         let module = SpeechTranscriber(locale: installed, preset: .transcription)
-        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]),
-              let converter = AVAudioConverter(from: source, to: format) else { return nil }
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]) else { return nil }
 
-        // O microfone pode trocar no meio: só junta os trechos no mesmo formato.
-        let parts = buffers.filter { $0.format == source }
-        guard parts.count == buffers.count else { return nil }
+        // O formato muda se o microfone trocar no meio (fone conectado): converte cada trecho à parte.
+        var converted: [AVAudioPCMBuffer] = []
+        var start = 0
+        while start < buffers.count {
+            var end = start + 1
+            while end < buffers.count, buffers[end].format == buffers[start].format { end += 1 }
+            converted.append(try Self.convert(Array(buffers[start..<end]), to: format))
+            start = end
+        }
+
+        let analyzer = SpeechAnalyzer(modules: [module])
+        async let collected = module.results.reduce(into: "") { $0 += String($1.text.characters) }
+        let input = AsyncStream<AnalyzerInput> { stream in
+            for part in converted { stream.yield(AnalyzerInput(buffer: part)) }
+            stream.finish()
+        }
+        if let end = try await analyzer.analyzeSequence(input) {
+            try await analyzer.finalizeAndFinish(through: end)
+        } else {
+            await analyzer.cancelAndFinishNow()
+        }
+        return try await collected.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Junta buffers do mesmo formato num só, no formato pedido.
+    private static func convert(_ parts: [AVAudioPCMBuffer], to format: AVAudioFormat) throws -> AVAudioPCMBuffer {
+        let failure = NSError(domain: "LiveTranscriber", code: 1, userInfo: [NSLocalizedDescriptionKey: "conversão do áudio"])
+        guard let source = parts.first?.format, let converter = AVAudioConverter(from: source, to: format) else { throw failure }
         let frames = parts.reduce(0.0) { $0 + Double($1.frameLength) }
         let capacity = AVAudioFrameCount(frames * format.sampleRate / source.sampleRate) + 4096
-        guard let whole = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
+        guard let whole = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { throw failure }
         var next = 0
         var problem: NSError?
         converter.convert(to: whole, error: &problem) { _, status in
@@ -207,16 +254,15 @@ final class LiveTranscriber {
             return parts[next - 1]
         }
         if let problem { throw problem }
+        return whole
+    }
 
-        let analyzer = SpeechAnalyzer(modules: [module])
-        async let collected = module.results.reduce(into: "") { $0 += String($1.text.characters) }
-        let input = AsyncStream<AnalyzerInput> { $0.yield(AnalyzerInput(buffer: whole)); $0.finish() }
-        if let end = try await analyzer.analyzeSequence(input) {
-            try await analyzer.finalizeAndFinish(through: end)
-        } else {
-            await analyzer.cancelAndFinishNow()
-        }
-        return try await collected.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// O transcritor do macOS 26 está pronto neste idioma: a pergunta pode ser lida no fim mesmo
+    /// que o reconhecimento ao vivo falhe.
+    static func canRereadHistory(localeIdentifier: String) async -> Bool {
+        guard #available(macOS 26, *), SpeechTranscriber.isAvailable else { return false }
+        let id = Locale(identifier: localeIdentifier).identifier(.bcp47)
+        return await SpeechTranscriber.installedLocales.contains { $0.identifier(.bcp47) == id }
     }
 
     /// Cópia do buffer (o do microfone é reaproveitado pelo AVAudioEngine).
@@ -267,6 +313,8 @@ final class LiveTranscriber {
         lock.lock()
         appendedBuffers += 1
         request?.append(buffer)
+        // O buffer do microfone é reaproveitado pelo AVAudioEngine, e a sessão lê depois.
+        if let streaming, let copy = Self.copy(buffer) { streaming.append(copy) }
         lock.unlock()
     }
 
@@ -281,6 +329,7 @@ final class LiveTranscriber {
         }
         appendedBuffers += 1
         request?.append(copy)
+        streaming?.append(copy)
         lock.unlock()
     }
 
@@ -301,6 +350,28 @@ final class LiveTranscriber {
         guard isRunning, let recognizer else { return }
         generation += 1
         let myGeneration = generation
+
+        if prefersStreaming, !streamingFailed, let session = StreamingSpeech.start(locale: recognizer.locale, onText: { [weak self] text, closed in
+            guard let self, self.generation == myGeneration else { return }
+            self.heardStreaming(text, closed: closed)
+        }, onEnd: { [weak self] error in
+            guard let self, self.generation == myGeneration else { return }
+            if self.finishing != nil {
+                return self.completeFinishing((self.finishedSegments + [self.lastPartial]).filter { !$0.isEmpty }.joined(separator: " "))
+            }
+            // Terminou sem ninguém pedir: segue com o reconhecedor antigo.
+            self.onDiagnostic?("transcritor novo parou: \(error?.localizedDescription ?? "-")")
+            self.streamingFailed = true
+            self.restartTask(emitFinal: true)
+        }) {
+            isOnDevice = true
+            onDiagnostic?("transcritor novo (no Mac)")
+            lastPartial = ""
+            lock.lock()
+            streaming = session
+            lock.unlock()
+            return
+        }
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
@@ -340,6 +411,11 @@ final class LiveTranscriber {
                     if result.isFinal { self.completeFinishing(self.lastPartial) }
                     return
                 }
+                // Depois de uma pausa, o reconhecedor às vezes recomeça a parcial do zero: o que já
+                // foi dito vira um trecho fechado, em vez de sumir da tela.
+                if self.finishing == nil, TranscriptSegments.restarted(previous: self.lastPartial, new: text) {
+                    self.onFinal?(self.lastPartial)
+                }
                 if text != self.lastPartial {
                     self.lastPartial = text
                     self.lastPartialChange = Date()
@@ -350,6 +426,25 @@ final class LiveTranscriber {
                     self.restartTask(emitFinal: true, delay: self.taskGotResult ? 0 : 0.5)
                 }
             }
+        }
+    }
+
+    private func heardStreaming(_ raw: String, closed: Bool) {
+        recognitionCallbacks += 1
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if closed {
+            lastPartial = ""
+            guard !text.isEmpty else { return }
+            if finishing != nil { finishedSegments.append(text) } else {
+                // A parcial completa antes de fechar: quem segue a fala precisa das últimas palavras.
+                lastPartialChange = Date()
+                onPartial?(text)
+                onFinal?(text)
+            }
+        } else if !text.isEmpty, text != lastPartial {
+            lastPartial = text
+            lastPartialChange = Date()
+            onPartial?(text)
         }
     }
 
@@ -384,13 +479,15 @@ final class LiveTranscriber {
         lock.lock()
         request?.endAudio()
         request = nil
+        streaming?.cancel()
+        streaming = nil
         lock.unlock()
         task?.cancel()
         task = nil
         lastPartial = ""
         if emitFinal, !text.isEmpty { onFinal?(text) }
         guard isRunning else { return }
-        if delay > 0 {
+        if delay > 0, !prefersStreaming || streamingFailed {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, self.isRunning, self.task == nil else { return }
                 self.startTask()
@@ -440,9 +537,30 @@ final class MicrophoneSource {
         }
     }
 
+    /// Autoteste: toca um arquivo, em tempo real, no lugar do microfone.
+    static var testFile: URL?
+    private var testTimer: DispatchSourceTimer?
+
+    private func startTestFile(_ url: URL, transcriber: LiveTranscriber) throws {
+        let file = try AVAudioFile(forReading: url)
+        let frames = AVAudioFrameCount(file.processingFormat.sampleRate / 10)
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "notchprompter.test-mic"))
+        timer.schedule(deadline: .now(), repeating: 0.1)
+        timer.setEventHandler { [weak self] in
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames),
+                  file.framePosition < file.length, (try? file.read(into: buffer, frameCount: frames)) != nil else { return }
+            transcriber.append(buffer)
+            self?.reportLevel(buffer)
+        }
+        timer.resume()
+        testTimer = timer
+        isRunning = true
+    }
+
     func start(feeding transcriber: LiveTranscriber) throws {
         stop()
         self.transcriber = transcriber
+        if let url = Self.testFile { return try startTestFile(url, transcriber: transcriber) }
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
@@ -491,6 +609,12 @@ final class MicrophoneSource {
 
     func stop() {
         guard isRunning else { return }
+        if let testTimer {
+            testTimer.cancel()
+            self.testTimer = nil
+            isRunning = false
+            return
+        }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         isRunning = false

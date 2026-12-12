@@ -75,7 +75,7 @@ extension PrompterViewModel {
         }
     }
 
-    private func handleSlideSync(_ outcome: SlideSyncController.Outcome) {
+    func handleSlideSync(_ outcome: SlideSyncController.Outcome) {
         guard slideSyncEnabled else { return }
         switch outcome {
         case .reading(let reading):
