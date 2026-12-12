@@ -32,6 +32,8 @@ enum CoreCases {
     """
 
     static let all: [(name: String, run: () throws -> Void)] = [
+        ("parcial que recomeça depois de uma pausa", partialRestart),
+        ("falhas do Claude Code viram instruções", claudeCodeFailures),
         ("câmera: faixa escondida no topo do prompter", cameraArea),
         ("normalização remove acentos, pontuação e caixa", normalization),
         ("tokenização ignora colchetes e guarda posições", tokenization),
@@ -41,6 +43,7 @@ enum CoreCases {
         ("alinhador não anda com improviso", alignerIgnoresImprov),
         ("alinhador não anda com menos de 3 palavras", alignerNeedsThreeWords),
         ("salto longo exige 2 confirmações", alignerLongJump),
+        ("expressão repetida no roteiro não leva a outro slide", alignerRepeatedPhrase),
         ("alinhador avança progressivamente com parciais", alignerProgressive),
         ("offset em caracteres da posição", alignerCharacterOffset),
         ("detector de perguntas", questionDetector),
@@ -132,6 +135,24 @@ enum CoreCases {
         try check(aligner.ingest(spokenText: "para o próximo ano a meta é dobrar a presença digital"), "2ª confirma")
         let words = aligner.tokens.map(\.word)
         try checkEqual(words[aligner.position - 1], "digital")
+    }
+
+    /// No ensaio da apresentação, uma expressão técnica que aparece em vários slides levava o
+    /// roteiro cinco slides adiante.
+    static func alignerRepeatedPhrase() throws {
+        let filler = (1...60).map { "enchimento\($0)" }.joined(separator: " ")
+        var aligner = SpeechAligner(script: "o primeiro ensaio mostra o resultado principal \(filler) "
+                                    + "aqui o erro do nível medido no faceamento foi menor")
+        aligner.ingest(spokenText: "o primeiro ensaio mostra")
+        let before = aligner.position
+        for partial in ["bom então o erro do nível medido", "bom então o erro do nível medido", "bom então o erro do nível medido ali"] {
+            try check(!aligner.ingest(spokenText: partial), "seis palavras iguais não bastam para saltar")
+        }
+        try checkEqual(aligner.position, before)
+        // Quem pulou mesmo para lá continua falando, e o roteiro vai junto.
+        aligner.ingest(spokenText: "aqui o erro do nível medido no faceamento")
+        try check(aligner.ingest(spokenText: "aqui o erro do nível medido no faceamento foi menor"), "salto real")
+        try checkEqual(aligner.position, aligner.wordCount)
     }
 
     static func alignerProgressive() throws {
@@ -576,6 +597,28 @@ enum CoreCases {
     static func unwrap<T>(_ value: T?, file: StaticString = #fileID, line: UInt = #line) throws -> T {
         guard let value else { throw CheckFailure(description: "\(file):\(line): valor nulo") }
         return value
+    }
+
+    static func partialRestart() throws {
+        let long = "Gostaria de entender melhor a sua metodologia"
+        try check(TranscriptSegments.restarted(previous: long, new: "Como você"), "trecho novo")
+        try check(!TranscriptSegments.restarted(previous: long, new: "Gostaria de"), "correção encurtada")
+        try check(!TranscriptSegments.restarted(previous: long, new: long + " como você"), "continua")
+        try check(!TranscriptSegments.restarted(previous: long, new: ""), "vazia")
+        try check(!TranscriptSegments.restarted(previous: "Quanto", new: "Quantos"), "começo da fala")
+    }
+
+    static func claudeCodeFailures() throws {
+        let reset = Date(timeIntervalSince1970: 1_797_102_000) // 12/12/2026 19:00 UTC
+        let limit = ClaudeCodeFailure.classify("You've hit your session limit · resets 4pm", resetsAt: reset)
+        try checkEqual(limit, .limitReached(resetsAt: reset))
+        try check(limit.message(timeZone: TimeZone(identifier: "America/Sao_Paulo")!).contains("16:"), limit.message())
+        try checkEqual(ClaudeCodeFailure.classify("Claude AI usage limit reached|1797102000"), .limitReached(resetsAt: nil))
+        try checkEqual(ClaudeCodeFailure.classify("Not logged in · Please run /login"), .notLoggedIn)
+        try checkEqual(ClaudeCodeFailure.classify("API Error: Unable to connect to API (ECONNREFUSED)"), .offline)
+        let other = ClaudeCodeFailure.classify("o processo terminou (código 137)")
+        try check(other.isTransient && !limit.isTransient, "só a falha desconhecida tenta sozinha")
+        try check(other.message().contains("137"), other.message())
     }
 
     /// Medidas reais do MacBook Air 13" (1470×956, câmera 32 pt, áreas 646 e 645 pt) e o prompter

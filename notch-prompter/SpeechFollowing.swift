@@ -34,10 +34,11 @@ extension PrompterViewModel {
             }
             .store(in: &cancellablesForFollowing)
 
+        micTranscriber.prefersStreaming = true
         micTranscriber.onPartial = { [weak self] text in self?.handleSpokenPartial(text) }
         micTranscriber.onFinal = { [weak self] text in
             guard let self else { return }
-            self.carryWords = Array((self.carryWords + TextNormalizer.words(text)).suffix(self.aligner.tailLength))
+            self.carryWords = Array((self.carryWords + TextNormalizer.words(text)).suffix(self.aligner.jumpTailLength))
             self.meeting.addTranscriptLine(text, speaker: .me)
         }
         micTranscriber.onError = { [weak self] message in self?.followStatus = message }
@@ -87,9 +88,9 @@ extension PrompterViewModel {
     }
 
     /// Simula uma fala (para testar o alinhamento sem microfone).
-    /// A frase vai duas vezes, como as parciais repetidas da fala real, para confirmar saltos longos.
+    /// A frase cresce, como as parciais da fala real, para confirmar saltos longos.
     func simulateSpeech(_ phrase: String) {
-        handleSpokenPartial(phrase)
+        handleSpokenPartial(phrase.split(separator: " ").dropLast().joined(separator: " "))
         handleSpokenPartial(phrase)
     }
 

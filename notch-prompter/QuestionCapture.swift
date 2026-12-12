@@ -74,7 +74,7 @@ final class QuestionRecorder: ObservableObject {
     @Published var autoStop: Bool = UserDefaults.standard.object(forKey: Keys.autoStop) as? Bool ?? true
     @Published var silenceSeconds: Double = {
         let v = UserDefaults.standard.double(forKey: Keys.silence)
-        return v > 0 ? v : 1.5
+        return v > 0 ? v : QuestionRecorder.defaultSilence
     }()
     @Published var sendWithoutConfirm: Bool = UserDefaults.standard.object(forKey: Keys.sendWithoutConfirm) as? Bool ?? true
     @Published var source: QuestionSource =
@@ -101,6 +101,7 @@ final class QuestionRecorder: ObservableObject {
     private let systemAudio = SystemAudioCapture()
     private var finals: [String] = []
     private var lastChange = Date()
+    private var mostWords = 0
     private var heardSpeech = false
     private var stopping = false
     private var lastLoud = Date()
@@ -117,7 +118,17 @@ final class QuestionRecorder: ObservableObject {
     private var generation = 0
     private var cancellables: Set<AnyCancellable> = []
     /// Limite de uma pergunta (evita gravar para sempre se ninguém parar).
-    private let maxDuration: TimeInterval = 120
+    private let maxDuration: TimeInterval = 600
+    /// Quem pergunta para para pensar: com 1,5 s a pergunta era cortada no meio.
+    static let defaultSilence: Double = 3
+    /// Som claro acumulado (s): com o áudio do computador, vale como fala mesmo que o
+    /// reconhecimento ao vivo fique mudo, para a gravação ainda terminar sozinha.
+    private var loudTime: TimeInterval = 0
+    private var canReread = false
+    /// Problema do reconhecimento ao vivo durante a gravação (o áudio continua guardado).
+    private var liveIssue: TranscriberIssue?
+    private var captureRestarts = 0
+    private var activity: NSObjectProtocol?
 
     var isActive: Bool { phase == .starting || phase == .recording }
     var isRecording: Bool { phase == .recording }
@@ -135,6 +146,8 @@ final class QuestionRecorder: ObservableObject {
         $source.dropFirst().sink { UserDefaults.standard.set($0.rawValue, forKey: Keys.source) }.store(in: &cancellables)
 
         transcriber.keepsHistory = true
+        transcriber.prefersStreaming = true
+        StreamingSpeech.refresh()
         transcriber.onPartial = { [weak self] text in self?.heard(partial: text) }
         transcriber.onDiagnostic = { [weak self] text in
             guard let self, self.isActive else { return }
@@ -147,12 +160,73 @@ final class QuestionRecorder: ObservableObject {
         }
         transcriber.onStopped = { [weak self] issue in
             guard let self, self.isActive else { return }
+            // O texto ao vivo parou, mas o áudio está guardado: continua e lê tudo no fim.
+            if self.phase == .recording, self.canReread {
+                self.events.append("[ao vivo parou: \(issue.message)]")
+                self.liveIssue = issue
+                return
+            }
             self.fail(.transcriber(issue))
         }
         systemAudio.onStop = { [weak self] message in
             guard let self, self.isActive, self.usingSource == .meetingAudio else { return }
-            self.fail(.systemAudioFailed(message))
+            self.captureDropped(message)
         }
+        refreshReread()
+    }
+
+    private func refreshReread() {
+        let id = locale()
+        Task { @MainActor [weak self] in
+            let ok = await LiveTranscriber.canRereadHistory(localeIdentifier: id)
+            self?.canReread = ok
+        }
+    }
+
+    /// O macOS encerrou a captura no meio (troca de monitor, por exemplo): reabre e segue. Se não
+    /// der, envia o que já foi ouvido em vez de perder a pergunta.
+    private func captureDropped(_ message: String) {
+        events.append("[captura caiu: \(message)]")
+        guard phase == .recording, !stopping else {
+            if phase == .starting { fail(.systemAudioFailed(message)) }
+            return
+        }
+        captureRestarts += 1
+        let myGeneration = generation
+        guard captureRestarts <= 3 else { return stop(reason: "captura caiu") }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard let self, self.generation == myGeneration, self.phase == .recording, !self.stopping else { return }
+            do {
+                try await self.startCapture()
+                if self.generation != myGeneration { await self.systemAudio.stop() }
+                else { self.events.append("[captura reaberta]") }
+            } catch {
+                guard self.generation == myGeneration else { return }
+                if self.transcript.isEmpty, self.loudTime < 1 { self.fail(.systemAudioFailed(error.localizedDescription)) }
+                else { self.stop(reason: "captura caiu") }
+            }
+        }
+    }
+
+    private func startCapture() async throws {
+        try await systemAudio.start { [weak self] sample in
+            guard let self else { return }
+            self.transcriber.append(sample)
+            self.reportLevel(sample)
+        }
+    }
+
+    /// Teste: encerra a captura como o macOS faz quando a tela muda.
+    func dropCaptureForTest() async {
+        await systemAudio.stop()
+        captureDropped("teste")
+    }
+
+    /// Teste: o reconhecimento ao vivo para no meio da gravação.
+    func dropLiveRecognitionForTest() {
+        transcriber.stop()
+        transcriber.onStopped?(.noMicrophone)
     }
 
     // MARK: Ações
@@ -171,6 +245,11 @@ final class QuestionRecorder: ObservableObject {
         noiseFloor = nil
         loudSince = nil
         restartsWithoutWords = 0
+        loudTime = 0
+        mostWords = 0
+        liveIssue = nil
+        captureRestarts = 0
+        refreshReread()
         lastRecognitionRestart = Date()
         events = []
         lastStopReason = ""
@@ -224,11 +303,7 @@ final class QuestionRecorder: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                try await self.systemAudio.start { [weak self] sample in
-                    guard let self else { return }
-                    self.transcriber.append(sample)
-                    self.reportLevel(sample)
-                }
+                try await self.startCapture()
                 guard self.generation == myGeneration, self.phase == .starting else {
                     await self.systemAudio.stop()
                     return
@@ -249,6 +324,11 @@ final class QuestionRecorder: ObservableObject {
         startedAt = Date()
         lastChange = Date()
         lastLoud = Date()
+        // Gravando em segundo plano: sem App Nap e sem a tela apagar no meio da pergunta.
+        if activity == nil {
+            activity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiated, .idleDisplaySleepDisabled, .latencyCritical], reason: "Gravando a pergunta")
+        }
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in self?.checkSilence() }
     }
@@ -284,15 +364,18 @@ final class QuestionRecorder: ObservableObject {
                     .joined(separator: " ")
                 self.stopAudio()
                 let seconds = Date().timeIntervalSince(self.startedAt)
-                self.transcriber.transcribeHistory(timeout: min(1.5 + seconds * 0.15, 5)) { [weak self] again in
+                self.transcriber.transcribeHistory(timeout: min(3 + seconds * 0.1, 20)) { [weak self] again in
                     guard let self, self.generation == myGeneration else { return }
                     self.events.append(String(format: "%.1fs segunda leitura: %@",
                                               Date().timeIntervalSince(self.startedAt), again ?? "-"))
-                    // A segunda leitura vale, a não ser que tenha perdido um pedaço da pergunta.
+                    // A segunda leitura vale, a não ser que tenha perdido um pedaço da pergunta (o
+                    // texto ao vivo pode repetir trechos, então a comparação é folgada).
                     let words = TextNormalizer.words(text).count
-                    let better = again.flatMap { TextNormalizer.words($0).count * 10 >= words * 8 ? $0 : nil }
+                    let better = again.flatMap { TextNormalizer.words($0).count * 10 >= words * 4 ? $0 : nil }
+                    let result = better ?? text
+                    if result.isEmpty, let issue = self.liveIssue { return self.fail(.transcriber(issue)) }
                     self.tearDown()
-                    self.finish(text: better ?? text, reason: reason)
+                    self.finish(text: result, reason: reason)
                 }
             }
         }
@@ -373,15 +456,21 @@ final class QuestionRecorder: ObservableObject {
         // Uma parcial vazia (o reconhecedor reiniciando) não apaga o que já apareceu.
         guard !text.isEmpty else { return }
         if !text.isEmpty { heardSpeech = true }
-        lastChange = Date()
         transcript = (finals + [text]).filter { !$0.isEmpty }.joined(separator: " ")
+        // Segundos depois da fala, o transcritor ainda troca palavras e pontuação do fim. Isso não é
+        // fala nova: contava como se fosse, e a gravação demorava até 5 s a mais para terminar.
+        let count = TextNormalizer.words(transcript).count
+        if count > mostWords {
+            mostWords = count
+            lastChange = Date()
+        }
     }
 
     private func checkSilence() {
         guard phase == .recording, !stopping else { return }
         let now = Date()
         // Som chegando há um tempo e nenhuma palavra: a tarefa de reconhecimento travou; recomeça.
-        if !heardSpeech, now.timeIntervalSince(lastRecognitionRestart) > 3,
+        if !heardSpeech, liveIssue == nil, now.timeIntervalSince(lastRecognitionRestart) > 3,
            now.timeIntervalSince(lastSound) < 0.5, loudSince.map({ now.timeIntervalSince($0) > 2.0 }) == true {
             lastRecognitionRestart = now
             loudSince = nil
@@ -393,7 +482,7 @@ final class QuestionRecorder: ObservableObject {
         }
         if now.timeIntervalSince(startedAt) > maxDuration {
             stop(reason: "tempo máximo")
-        } else if autoStop, heardSpeech, now.timeIntervalSince(lastChange) >= silenceSeconds,
+        } else if autoStop, heardSpeech || (usingSource == .meetingAudio && canReread && loudTime > 1.5), now.timeIntervalSince(lastChange) >= silenceSeconds,
                   now.timeIntervalSince(lastLoud) >= silenceSeconds {
             // Silêncio de verdade: nem palavras novas nem som acima do ruído da sala. Só as parciais
             // não bastam, porque o reconhecedor às vezes demora mais de um segundo para soltá-las.
@@ -408,7 +497,10 @@ final class QuestionRecorder: ObservableObject {
         noiseFloor = floor
         // Fala clara (para a parada no silêncio) e qualquer som acima do ruído (para notar um
         // reconhecimento mudo, mesmo com a voz baixa vinda de uma caixa de som distante).
-        if value > floor + 0.12 { lastLoud = Date() }
+        if value > floor + 0.12 {
+            lastLoud = Date()
+            loudTime += 0.1 // ~10 medidas por segundo
+        }
         if value > floor + 0.05 {
             lastSound = Date()
             if loudSince == nil { loudSince = lastSound }
@@ -423,6 +515,8 @@ final class QuestionRecorder: ObservableObject {
         stopAudio()
         transcriber.stop()
         level = 0
+        if let activity { ProcessInfo.processInfo.endActivity(activity) }
+        activity = nil
     }
 
     private func stopAudio() {

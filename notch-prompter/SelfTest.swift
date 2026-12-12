@@ -1,4 +1,5 @@
 import AppKit
+import ScreenCaptureKit
 import PrompterCore
 
 /// Diagnóstico: `--self-test-scroll <arquivo.pptx>` importa a apresentação, exercita a rolagem
@@ -17,6 +18,29 @@ enum ScrollSelfTest {
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 await runCamera(vm, deck: deck)
+            }
+            return
+        }
+        if let i = args.firstIndex(of: "--self-test-questions"), i + 1 < args.count {
+            let plan = URL(fileURLWithPath: args[i + 1])
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                await runQuestions(vm, plan: plan)
+            }
+            return
+        }
+        if args.contains("--self-test-hide") {
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                await runHide(vm)
+            }
+            return
+        }
+        if let i = args.firstIndex(of: "--self-test-rehearsal"), i + 2 < args.count {
+            let deck = URL(fileURLWithPath: args[i + 1]), audio = URL(fileURLWithPath: args[i + 2], isDirectory: true)
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                await runRehearsal(vm, deck: deck, audio: audio)
             }
             return
         }
@@ -811,6 +835,314 @@ enum ScrollSelfTest {
 
         note(failures == 0 ? "TUDO OK" : "\(failures) FALHA(S)")
         try? log.joined(separator: "\n").write(to: dir.appendingPathComponent("relatorio-audio-computador.txt"), atomically: true, encoding: .utf8)
+        if args.contains("--quit-after-test") { NSApp.terminate(nil) }
+    }
+
+    // MARK: Perguntas longas
+
+    /// Uma pergunta do plano (JSON fora do repositório, para não trazer dados de ninguém).
+    private struct PlannedQuestion: Decodable {
+        let tag: String
+        let say: String          // aceita [[slnc 2000]] para as pausas
+        var source: String?      // "system" (padrão) ou "mic"
+        var ask: Bool?           // envia ao Claude (padrão: não)
+        var rate: Int?
+        var event: String?       // dropCapture, dropLive, output, offline, online
+        var at: Double?          // segundos depois de começar a falar
+        var snap: Bool?
+        var external: Bool?      // outro app já está falando: só grava
+        var micFile: String?     // toca este arquivo no lugar do microfone (com source "mic" e external)
+        var preroll: Double?     // a fala começa N segundos antes do clique (a chamada já está tocando)
+        var clickAfter: Double?  // clica para parar N segundos depois da fala
+    }
+    private struct QuestionPlan: Decodable {
+        var device: String?      // saída de som do `say` (outro app, para não tocar na sala)
+        var silence: Double?
+        var items: [PlannedQuestion]
+    }
+
+    /// Memória do app em MB (a mesma do Monitor de Atividade).
+    static func memoryMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let status = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return status == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : -1
+    }
+
+    /// Tempo de CPU usado pelo app até agora, em segundos.
+    static func cpuSeconds() -> Double {
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        return Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec)
+            + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1_000_000
+    }
+
+    /// `--self-test-questions <plano.json>`: fala cada pergunta, grava pelo botão, e registra o que
+    /// foi ouvido, os tempos, a resposta, a memória e a CPU em perguntas.jsonl.
+    static func runQuestions(_ vm: PrompterViewModel, plan url: URL) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let out = dir.appendingPathComponent("perguntas.jsonl")
+        try? Data().write(to: out)
+        guard let data = try? Data(contentsOf: url), let plan = try? JSONDecoder().decode(QuestionPlan.self, from: data) else {
+            return NSApp.terminate(nil)
+        }
+        for _ in 0..<240 where vm.meeting.isLoadingKnowledge { await settle(0.5) }
+        vm.followSpeech = false
+        for item in plan.items {
+            let result = await runQuestion(vm, item, plan: plan)
+            if let line = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]),
+               let handle = try? FileHandle(forWritingTo: out) {
+                handle.seekToEndOfFile()
+                handle.write(line + Data("\n".utf8))
+                try? handle.close()
+            }
+        }
+        vm.showScript()
+        if args.contains("--quit-after-test") { NSApp.terminate(nil) }
+    }
+
+    private static func runQuestion(_ vm: PrompterViewModel, _ item: PlannedQuestion, plan: QuestionPlan) async -> [String: Any] {
+        let recorder = vm.questionRecorder
+        recorder.source = item.source == "mic" ? .microphone : .meetingAudio
+        if let file = item.micFile { MicrophoneSource.testFile = URL(fileURLWithPath: file) }
+        recorder.autoStop = item.clickAfter == nil
+        recorder.silenceSeconds = plan.silence ?? QuestionRecorder.defaultSilence
+        recorder.sendWithoutConfirm = true
+        let realHandler = recorder.onQuestion
+        defer { recorder.onQuestion = realHandler }
+        var heard = ""
+        var heardAt: Date?
+        recorder.onQuestion = { text in
+            heard = text
+            heardAt = Date()
+            if item.ask == true { realHandler?(text) }
+        }
+        let cpu0 = cpuSeconds(), t0 = Date()
+        var started = false
+        func press() async {
+            vm.questionButtonTapped()
+            for _ in 0..<40 where recorder.phase != .recording { await settle(0.1) }
+            started = recorder.phase == .recording
+        }
+        if item.preroll == nil {
+            await press()
+            // O ScreenCaptureKit exclui o som dos processos abertos por este app que já existem quando
+            // a captura começa. Com o `say` logo em seguida, às vezes ele ficava de fora.
+            await settle(1)
+        }
+
+        let flag = SpeakFlag()
+        var speechEnd = Date()
+        let say = Process()
+        say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+        say.arguments = (item.source == "mic" ? [] : plan.device.map { ["-a", $0] } ?? [])
+            + ["-v", "Luciana", "-r", "\(item.rate ?? 170)", item.say]
+        say.terminationHandler = { _ in DispatchQueue.main.async { speechEnd = Date(); flag.done = true } }
+        let speechStart = Date()
+        if item.external == true { flag.done = true } else {
+            do { try say.run() } catch { flag.done = true }
+        }
+        if let wait = item.preroll {
+            await settle(wait)
+            await press()
+        }
+        var eventDone = item.event == nil
+        var maxLive = 0
+        var snapped = false
+        while !flag.done || recorder.isActive {
+            await settle(0.2)
+            maxLive = max(maxLive, recorder.transcript.count)
+            if !eventDone, Date().timeIntervalSince(speechStart) >= (item.at ?? 2) {
+                eventDone = true
+                switch item.event {
+                case "dropCapture": await recorder.dropCaptureForTest()
+                case "dropLive": recorder.dropLiveRecognitionForTest()
+                case "offline": ClaudeCodeClient.simulateOffline = true; vm.meeting.restartClaudeForTest()
+                case "online": ClaudeCodeClient.simulateOffline = false
+                default: break
+                }
+            }
+            if item.snap == true, !snapped, recorder.transcript.count > 250 {
+                snapped = true
+                await settle(0.8)
+                snapshot(prompterWindow, "\(item.tag)-gravando")
+            }
+            if let wait = item.clickAfter, flag.done, recorder.phase == .recording,
+               Date().timeIntervalSince(speechEnd) >= wait { recorder.stop() }
+            if item.external == true, Date().timeIntervalSince(t0) > 260 { recorder.stop(reason: "limite do teste") }
+            if Date().timeIntervalSince(t0) > 900 { break }
+        }
+        let cut = !flag.done || (heardAt.map { $0 < speechEnd } ?? false)
+        var result: [String: Any] = [
+            "tag": item.tag, "said": item.say, "heard": heard, "started": started, "cutEarly": cut,
+            "stop": recorder.lastStopReason, "speech": speechEnd.timeIntervalSince(speechStart),
+            "endToQuestion": heardAt.map { $0.timeIntervalSince(speechEnd) } ?? -1,
+            "liveChars": maxLive, "issue": recorder.issue?.message ?? "",
+            "events": Array(recorder.events.filter { $0.contains("[") || $0.contains("leitura") }.suffix(12))
+        ]
+        if item.ask == true, let sentAt = heardAt {
+            var first: Double?
+            var notices: [String] = []
+            for _ in 0..<1200 {
+                await settle(0.1)
+                guard let answer = vm.meeting.answers.first else { continue }
+                if first == nil, !answer.text.isEmpty { first = Date().timeIntervalSince(sentAt) }
+                if let n = answer.notice, notices.last != n {
+                    notices.append(n)
+                    snapshot(prompterWindow, "\(item.tag)-aviso-\(notices.count)")
+                }
+                if notices.count == 1, item.event == "offline", item.tag.hasSuffix("volta") { ClaudeCodeClient.simulateOffline = false }
+                if !answer.isStreaming { break }
+            }
+            let answer = vm.meeting.answers.first
+            result["first"] = first ?? -1
+            result["total"] = Date().timeIntervalSince(sentAt)
+            result["answer"] = answer?.text ?? ""
+            result["warning"] = answer?.warning ?? ""
+            result["notices"] = notices
+            result["answerMode"] = vm.answerMode
+            if item.snap == true || answer?.warning != nil {
+                await settle(0.5)
+                snapshot(prompterWindow, "\(item.tag)-resposta")
+            }
+        }
+        recorder.clearProblem()
+        result["memoryMB"] = memoryMB()
+        result["cpuPercent"] = (cpuSeconds() - cpu0) / Date().timeIntervalSince(t0) * 100
+        await settle(0.5)
+        return result
+    }
+
+    // MARK: Esconder das gravações
+
+    /// `--self-test-hide`: fotografa a região do prompter como o Teams, o Meet e o Zoom fazem ao
+    /// compartilhar a tela inteira, com a opção "Esconder" desligada e ligada. Guarda só o recorte.
+    static func runHide(_ vm: PrompterViewModel) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard let window = prompterWindow, let screen = window.screen else { return NSApp.terminate(nil) }
+        for hide in [false, true] {
+            vm.hideFromScreenRecording = hide
+            await settle(1.5)
+            let seen = await prompterVisibleToCapture(window, screen: screen, name: hide ? "esconder-ligado" : "esconder-desligado")
+            note("esconder=\(hide): prompter aparece na captura=\(seen.map(String.init) ?? "falhou")")
+            check(seen == !hide, hide ? "com Esconder ligado, quem vê a tela compartilhada não vê o prompter"
+                                      : "com Esconder desligado, o prompter aparece (controle)")
+        }
+        note(failures == 0 ? "TUDO OK" : "\(failures) FALHA(S)")
+        try? log.joined(separator: "\n").write(to: dir.appendingPathComponent("relatorio-esconder.txt"), atomically: true, encoding: .utf8)
+        NSApp.terminate(nil)
+    }
+
+    private static func prompterVisibleToCapture(_ window: NSWindow, screen: NSScreen, name: String) async -> Bool? {
+        guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
+              let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+              let display = content.displays.first(where: { $0.displayID == id }) else { return nil }
+        // Compartilhar a tela inteira: um filtro do monitor, sem excluir nada.
+        let config = SCStreamConfiguration()
+        config.sourceRect = CGRect(x: window.frame.minX - screen.frame.minX, y: 0, width: window.frame.width, height: window.frame.height)
+        config.width = Int(window.frame.width) * 2
+        config.height = Int(window.frame.height) * 2
+        config.showsCursor = false
+        guard let image = try? await SCScreenshotManager.captureImage(
+            contentFilter: SCContentFilter(display: display, excludingWindows: []), configuration: config) else { return nil }
+        let bitmap = NSBitmapImageRep(cgImage: image)
+        try? bitmap.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent(name + ".png"))
+        // O fundo do prompter é preto: se quase todo o miolo é preto, ele está lá.
+        var dark = 0, total = 0
+        for x in stride(from: 20, to: bitmap.pixelsWide - 40, by: 6) {
+            for y in stride(from: 90, to: bitmap.pixelsHigh - 40, by: 6) {
+                total += 1
+                if let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), c.brightnessComponent < 0.06 { dark += 1 }
+            }
+        }
+        note("\(name): \(dark * 100 / max(total, 1))% do miolo é preto")
+        return dark * 100 / max(total, 1) > 45
+    }
+
+    // MARK: Ensaio completo
+
+    /// `--self-test-rehearsal <deck.pptx ou -> <pasta>`: importa a apresentação e "lê" o roteiro com
+    /// slide-001.wav, slide-002.wav… no lugar do microfone, avisando a troca de slide como o
+    /// PowerPoint faria. Registra a posição, a memória e a CPU a cada slide em ensaio.jsonl.
+    static func runRehearsal(_ vm: PrompterViewModel, deck: URL, audio: URL) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let out = dir.appendingPathComponent("ensaio.jsonl")
+        try? Data().write(to: out)
+        func write(_ object: [String: Any]) {
+            guard let line = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+                  let handle = try? FileHandle(forWritingTo: out) else { return }
+            handle.seekToEndOfFile()
+            handle.write(line + Data("\n".utf8))
+            try? handle.close()
+        }
+        // "-": usa o roteiro que já está no prompter.
+        if deck.lastPathComponent != "-" {
+            do { write(["import": try await vm.importPresentation(from: deck)]) } catch { write(["import": "erro: \(error)"]) }
+        }
+        for _ in 0..<240 where vm.meeting.isLoadingKnowledge { await settle(0.5) }
+        vm.slideSyncEnabled = false // o PowerPoint de verdade pode estar aberto em outro slide
+        await settle(1)
+        vm.goToTop()
+        let slides = ScriptMarkers.slideOffsets(in: vm.scriptBaseText)
+        let wholeFile = audio.appendingPathComponent("tudo.wav")
+        struct Cue: Decodable { let slide: Int; let start: Double; let end: Double }
+        guard let data = try? Data(contentsOf: audio.appendingPathComponent("marcas.json")),
+              let cues = try? JSONDecoder().decode([Cue].self, from: data) else {
+            write(["erro": "sem marcas.json"])
+            return NSApp.terminate(nil)
+        }
+        let start0 = Date(), cpu0 = cpuSeconds()
+        write(["inicio": true, "slides": slides.count, "memoryMB": memoryMB()])
+        MicrophoneSource.testFile = wholeFile
+        vm.followSpeech = true
+        for _ in 0..<40 where vm.listenState != .listening { await settle(0.25) }
+        let begin = Date()
+        var cpuLast = cpuSeconds(), timeLast = Date()
+        for cue in cues {
+            // Amostra perto do fim da fala do slide: o prompter precisa estar no fim do trecho dele.
+            while Date().timeIntervalSince(begin) < cue.end - 1 { await settle(0.2) }
+            let position = vm.readCharacterCount
+            let from = slides.first { $0.number == cue.slide }?.offset ?? 0
+            let to = slides.first { $0.offset > from }?.offset ?? vm.scriptBaseText.count
+            let now = Date(), cpu = cpuSeconds()
+            write(["slide": cue.slide, "t": now.timeIntervalSince(begin), "pos": position, "from": from, "to": to,
+                   "status": vm.followStatus, "issue": vm.followIssue?.message ?? "", "memoryMB": memoryMB(),
+                   "cpuPercent": (cpu - cpuLast) / now.timeIntervalSince(timeLast) * 100,
+                   "atReadingLine": vm.characterAtReadingLine, "heard": vm.lastHeard])
+            cpuLast = cpu
+            timeLast = now
+        }
+        await settle(3)
+        snapshot(prompterWindow, "ensaio-fim")
+        write(["fimDoRoteiro": true, "offset": vm.offset, "max": vm.maxOffset, "minutos": Date().timeIntervalSince(begin) / 60,
+               "cpuMedia": (cpuSeconds() - cpu0) / Date().timeIntervalSince(start0) * 100, "memoryMB": memoryMB()])
+        let before = vm.offset
+        MicrophoneSource.testFile = audio.appendingPathComponent("silencio.wav")
+        // Perguntas no fim, com "Seguir minha fala" ainda ligado, como na defesa.
+        if let i = args.firstIndex(of: "--then-questions"), i + 1 < args.count,
+           let data = try? Data(contentsOf: URL(fileURLWithPath: args[i + 1])),
+           let plan = try? JSONDecoder().decode(QuestionPlan.self, from: data) {
+            let questions = dir.appendingPathComponent("perguntas.jsonl")
+            try? Data().write(to: questions)
+            for item in plan.items {
+                let result = await runQuestion(vm, item, plan: plan)
+                if let line = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]),
+                   let handle = try? FileHandle(forWritingTo: questions) {
+                    handle.seekToEndOfFile()
+                    handle.write(line + Data("\n".utf8))
+                    try? handle.close()
+                }
+            }
+        }
+        vm.showScript()
+        await settle(1)
+        write(["voltaAoRoteiro": abs(vm.offset - before) < 1, "offset": vm.offset, "antes": before,
+               "seguindo": vm.followSpeech, "status": vm.followStatus, "memoryMB": memoryMB()])
+        vm.followSpeech = false
         if args.contains("--quit-after-test") { NSApp.terminate(nil) }
     }
 }

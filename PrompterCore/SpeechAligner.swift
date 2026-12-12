@@ -5,8 +5,9 @@ import Foundation
 /// Regras:
 /// - compara as últimas `tailLength` palavras faladas com o roteiro, com igualdade aproximada;
 /// - procura primeiro numa janela à frente da posição atual e só avança com `minMatches`+ acertos;
-/// - um salto para fora da janela (pular trechos, voltar atrás) só é aceito depois de
-///   `jumpConfirmations` detecções seguidas no mesmo lugar;
+/// - um salto para fora da janela (pular trechos, voltar atrás) exige mais: uma cauda mais longa
+///   (`jumpTailLength`), quase toda igual ao roteiro, e confirmada com palavras novas. Um roteiro
+///   técnico repete expressões, e seis palavras parecidas levavam a outro slide;
 /// - fala que não bate com o roteiro (improviso) não move o cursor.
 public struct SpeechAligner: Sendable {
     public private(set) var tokens: [ScriptToken]
@@ -18,6 +19,8 @@ public struct SpeechAligner: Sendable {
     public var windowBehind = 2
     public var windowAhead = 30
     public var jumpConfirmations = 2
+    public var jumpTailLength = 10
+    public var jumpMinMatches = 7
 
     private var pendingJump: Int?
     private var pendingJumpCount = 0
@@ -63,15 +66,19 @@ public struct SpeechAligner: Sendable {
             return false
         }
 
-        // 2) Salto longo: procura no roteiro inteiro, mas exige confirmação.
-        guard let far = bestEnd(for: tail, in: 0...(tokens.count - 1), preferNear: position),
-              far.score >= minMatches + 1 || (far.score >= minMatches && far.score == tail.count) else {
+        // 2) Salto longo: procura no roteiro inteiro, mas exige mais palavras e confirmação.
+        let jumpTail = Array(spokenWords.suffix(jumpTailLength))
+        guard jumpTail.count >= jumpMinMatches,
+              let far = bestEnd(for: jumpTail, in: 0...(tokens.count - 1), preferNear: position),
+              far.score >= jumpMinMatches else {
             pendingJump = nil
             pendingJumpCount = 0
             return false
         }
         let candidate = far.end + 1
         if let pending = pendingJump, candidate >= pending - 1, candidate <= pending + 12 {
+            // A mesma parcial chega várias vezes por segundo: só palavra nova confirma.
+            guard candidate > pending else { return false }
             pendingJumpCount += 1
         } else {
             pendingJumpCount = 1

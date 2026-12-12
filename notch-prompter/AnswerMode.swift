@@ -65,7 +65,7 @@ extension PrompterViewModel {
         if !body.isEmpty {
             parts.append(body)
         } else if answer.isStreaming {
-            parts.append("Pensando…")
+            parts.append(answer.notice ?? "Pensando…")
         }
         if let warning = answer.warning {
             parts.append("⚠︎ Não consegui responder: \(warning)")

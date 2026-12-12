@@ -396,7 +396,7 @@ private struct QuestionCaptureSettings: View {
             HStack {
                 Toggle("Parar sozinho depois de silêncio", isOn: $recorder.autoStop)
                     .toggleStyle(.checkbox)
-                Slider(value: $recorder.silenceSeconds, in: 0.8...4, step: 0.1)
+                Slider(value: $recorder.silenceSeconds, in: 1...6, step: 0.5)
                     .frame(width: 120)
                     .disabled(!recorder.autoStop)
                 Text(String(format: "%.1f s", recorder.silenceSeconds))
