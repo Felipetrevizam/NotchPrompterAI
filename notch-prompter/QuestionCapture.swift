@@ -1,4 +1,5 @@
 import Foundation
+import PrompterCore
 import AppKit
 import AVFoundation
 import CoreMedia
@@ -13,7 +14,7 @@ enum QuestionSource: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .microphone: return "Microfone"
-        case .meetingAudio: return "Áudio da reunião"
+        case .meetingAudio: return "Áudio do computador"
         }
     }
 }
@@ -28,9 +29,9 @@ enum QuestionCaptureIssue: Equatable {
         switch self {
         case .transcriber(let issue): return issue.message
         case .screenRecordingDenied:
-            return "Para gravar o áudio da reunião, o NotchPrompter precisa da permissão de Gravação de Tela e Áudio do Sistema. Libere em Ajustes do Sistema → Privacidade e Segurança → Gravação de Tela e Áudio do Sistema e tente de novo (às vezes é preciso reabrir o app). Ou use a fonte Microfone."
+            return "Para gravar o áudio do computador, o NotchPrompter precisa da permissão de Gravação de Tela e Áudio do Sistema. Libere em Ajustes do Sistema → Privacidade e Segurança → Gravação de Tela e Áudio do Sistema e tente de novo (às vezes é preciso reabrir o app). Ou use a fonte Microfone."
         case .systemAudioFailed(let detail):
-            return "Não consegui capturar o áudio da reunião: \(detail)"
+            return "Não consegui capturar o áudio do computador: \(detail)"
         }
     }
 
@@ -261,6 +262,10 @@ final class QuestionRecorder: ObservableObject {
             finish(text: "", reason: reason)
             return
         }
+        let now = Date()
+        events.append(String(format: "%.1fs [parar: %@; última palavra há %.1f s, último som há %.1f s]",
+                             now.timeIntervalSince(startedAt), reason,
+                             now.timeIntervalSince(lastChange), now.timeIntervalSince(lastLoud)))
         stopping = true
         timer?.invalidate()
         timer = nil
@@ -272,13 +277,23 @@ final class QuestionRecorder: ObservableObject {
             guard let self, self.generation == myGeneration else { return }
             self.transcriber.finish(timeout: 1.5) { [weak self] last in
                 guard let self, self.generation == myGeneration else { return }
-                self.events.append("final: \(last)")
+                self.events.append(String(format: "%.1fs final: %@", Date().timeIntervalSince(self.startedAt), last))
                 let text = (self.finals + [last])
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty }
                     .joined(separator: " ")
-                self.tearDown()
-                self.finish(text: text, reason: reason)
+                self.stopAudio()
+                let seconds = Date().timeIntervalSince(self.startedAt)
+                self.transcriber.transcribeHistory(timeout: min(1.5 + seconds * 0.15, 5)) { [weak self] again in
+                    guard let self, self.generation == myGeneration else { return }
+                    self.events.append(String(format: "%.1fs segunda leitura: %@",
+                                              Date().timeIntervalSince(self.startedAt), again ?? "-"))
+                    // A segunda leitura vale, a não ser que tenha perdido um pedaço da pergunta.
+                    let words = TextNormalizer.words(text).count
+                    let better = again.flatMap { TextNormalizer.words($0).count * 10 >= words * 8 ? $0 : nil }
+                    self.tearDown()
+                    self.finish(text: better ?? text, reason: reason)
+                }
             }
         }
     }
@@ -478,7 +493,7 @@ extension PrompterViewModel {
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellablesForFollowing)
 
-        // Diagnóstico: `--question-source system` grava do áudio da reunião.
+        // Diagnóstico: `--question-source system` grava o áudio do computador.
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "--question-source"), i + 1 < args.count {
             recorder.source = args[i + 1] == "system" ? .meetingAudio : .microphone
@@ -505,8 +520,8 @@ extension PrompterViewModel {
             return "Gravar a pergunta (\(source)). Clique, deixe a pessoa perguntar e a resposta aparece no prompter. ⌃⌥Q"
         case .recording:
             return questionRecorder.autoStop
-                ? "Gravando a pergunta… Para sozinho depois de \(String(format: "%.1f", questionRecorder.silenceSeconds)) s de silêncio, ou clique para parar."
-                : "Gravando a pergunta… Clique para parar e enviar."
+                ? "Gravando a pergunta (\(source)). Para sozinho depois de \(String(format: "%.1f", questionRecorder.silenceSeconds)) s de silêncio, ou clique para parar."
+                : "Gravando a pergunta (\(source)). Clique para parar e enviar."
         case .confirming:
             return "Confira a pergunta na barra e tecle Enter (ou clique aqui) para enviar."
         case .answering:
@@ -582,12 +597,13 @@ extension PrompterViewModel {
     /// cabeçalho; a área mostra o que está sendo ouvido, para caber num prompter baixo.
     var questionCaptureText: String? {
         let recorder = questionRecorder
+        let listening = "Ouvindo a pergunta · \(recorder.source.label.lowercased())"
         switch recorder.phase {
         case .starting:
-            return "Ouvindo a pergunta…"
+            return listening
         case .recording:
             let heard = recorder.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-            return heard.isEmpty ? "Ouvindo a pergunta…" : heard + " …"
+            return heard.isEmpty ? listening : heard + " …"
         case .confirming:
             return "\(recorder.draft)\n\n[Enter na barra envia · Esc descarta]"
         case .problem(let issue):
@@ -600,7 +616,8 @@ extension PrompterViewModel {
     /// Cabeçalho do modo Respostas durante a gravação.
     var questionCaptureHeader: String? {
         switch questionRecorder.phase {
-        case .starting, .recording: return "● Gravando a pergunta"
+        // O ponto vermelho já diz que está gravando; o texto diz de onde vem o som.
+        case .starting, .recording: return "● \(questionRecorder.source.label)"
         case .confirming: return "Confira a pergunta"
         default: return nil
         }

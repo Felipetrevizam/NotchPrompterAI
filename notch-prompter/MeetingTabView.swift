@@ -388,8 +388,8 @@ private struct QuestionCaptureSettings: View {
             .frame(maxWidth: 320)
             .disabled(recorder.isActive)
             Text(recorder.source == .microphone
-                 ? "O microfone ouve a sala. Numa reunião online com caixas de som, ele também capta a sua voz e o eco; o melhor é usar fone de ouvido e \"Áudio da reunião\"."
-                 : "Grava o som que sai do Mac (Teams, Meet, Zoom). Precisa da permissão de Gravação de Tela e Áudio do Sistema.")
+                 ? "O microfone ouve a sala. Numa reunião online com caixas de som, ele também capta a sua voz e o eco; o melhor é usar fone de ouvido e \"Áudio do computador\"."
+                 : "Grava todo o som que sai do Mac (Teams, Meet, Zoom e também músicas, vídeos e avisos); o seu microfone não entra. Precisa da permissão de Gravação de Tela e Áudio do Sistema.")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

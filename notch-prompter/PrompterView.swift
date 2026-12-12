@@ -352,7 +352,7 @@ struct AnswerHeaderView: View {
                     .opacity(viewModel.questionRecorder.isActive ? 1 : 0.75)
                     .help(viewModel.shownQuestion)
                 Spacer(minLength: 4)
-                if count > 1 {
+                if count > 1, !viewModel.questionRecorder.isActive {
                     button("chevron.left", help: "Resposta anterior (mais antiga)") { viewModel.showOlderAnswer(1) }
                         .disabled(index >= count - 1)
                     Text("\(count - index)/\(count)")
