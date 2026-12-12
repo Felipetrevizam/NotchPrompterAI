@@ -63,6 +63,7 @@ class PrompterHostingView: NSView {
 
         let contentView = PrompterContentView(
             viewModel: viewModel,
+            scroll: viewModel.scrollPosition,
             contentHeight: contentHeight
         )
         hostingView = NSHostingView(rootView: contentView)
@@ -84,6 +85,7 @@ class PrompterHostingView: NSView {
     func updateContent() {
         let contentView = PrompterContentView(
             viewModel: viewModel,
+            scroll: viewModel.scrollPosition,
             contentHeight: $contentHeight
         )
         hostingView.rootView = contentView
@@ -98,7 +100,8 @@ class PrompterHostingView: NSView {
 
         let options: NSTrackingArea.Options = [
             .mouseEnteredAndExited,
-            .activeAlways
+            .activeAlways,
+            .inVisibleRect
         ]
 
         trackingArea = NSTrackingArea(
@@ -113,22 +116,26 @@ class PrompterHostingView: NSView {
         }
     }
 
+    /// O mouse está sobre o prompter (independe de "pausar ao passar o mouse").
+    private var mouseInside = false
+
     override func mouseEntered(with event: NSEvent) {
+        mouseInside = true
         handleHoverChange(hovering: true)
     }
 
     override func mouseExited(with event: NSEvent) {
+        mouseInside = false
         handleHoverChange(hovering: false)
     }
 
     override func scrollWheel(with event: NSEvent) {
-        // Only handle scroll when hovering
-        guard isHovering else { return }
-
-        let scrollAmount = event.scrollingDeltaY
-        let sensitivity: CGFloat = 100.0
-
-        viewModel.offset = max(0, viewModel.offset - scrollAmount * sensitivity)
+        // Só rola com o mouse sobre o prompter (o evento pode chegar de um gesto que começou fora).
+        let point = convert(event.locationInWindow, from: nil)
+        guard mouseInside || bounds.contains(point) else { return }
+        // Fim da inércia do trackpad: ignora, para não continuar andando depois de soltar.
+        if event.momentumPhase == .ended || event.momentumPhase == .cancelled { return }
+        viewModel.handleScrollWheel(deltaY: event.scrollingDeltaY, precise: event.hasPreciseScrollingDeltas)
     }
 
     private func handleHoverChange(hovering: Bool) {
@@ -157,36 +164,32 @@ class PrompterHostingView: NSView {
 // MARK: - Content View (SwiftUI)
 struct PrompterContentView: View {
     @ObservedObject var viewModel: PrompterViewModel
+    /// Redesenha o texto a cada quadro da rolagem.
+    @ObservedObject var scroll: ScrollPosition
     @Binding var contentHeight: CGFloat
     @State private var showControls = false
 
     var body: some View {
         ZStack {
-            viewModel.prompterTheme.backgroundColor
-            GeometryReader { geo in
-                VStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    movingText
-                        .frame(width: geo.size.width, alignment: .center)
-                        .offset(y: -viewModel.offset)
-                        .background(HeightReader(height: $contentHeight))
-                    Spacer(minLength: 0)
-                }
-                .clipped()
-                .onChange(of: viewModel.text) { _, _ in
-                    viewModel.offset = 0
-                }
-            }
+            viewModel.prompterTheme.backgroundColor.opacity(viewModel.opacity)
+            // Texto do roteiro, diagramado e posicionado pelo view model (ScriptLayout.swift).
+            ScriptViewport(viewModel: viewModel, offset: scroll.offset)
+                .allowsHitTesting(false)
 
             // Fade overlays
             VStack(spacing: 0) {
-                if viewModel.enableTopFade {
+                // Faixa da câmera (e a borda acima da tela): fundo opaco, para nenhum texto ficar
+                // atrás dela nem aparecer pelos lados; o degradê começa logo abaixo.
+                viewModel.prompterTheme.backgroundColor
+                    .frame(height: viewModel.topClearance)
+                    .allowsHitTesting(false)
+                if viewModel.enableTopFade && !viewModel.answerMode {
                     LinearGradient(
                         gradient: Gradient(colors: [viewModel.prompterTheme.fadeColor, .clear]),
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    .frame(height: viewModel.topFadeHeight)
+                    .frame(height: viewModel.effectiveTopFadeHeight)
                     .allowsHitTesting(false)
                 }
 
@@ -209,20 +212,26 @@ struct PrompterContentView: View {
                     Spacer()
                     ProgressBarView(
                         currentOffset: viewModel.offset,
-                        totalHeight: contentHeight,
-                        theme: viewModel.prompterTheme
+                        totalHeight: viewModel.maxOffset,
+                        theme: viewModel.prompterTheme,
+                        topInset: max(0, viewModel.topClearance - 8)
                     )
                 }
             }
 
+            // Modo Respostas: qual resposta (‹ 1/3 ›) e volta ao roteiro.
+            if viewModel.answerMode {
+                AnswerHeaderView(viewModel: viewModel, meeting: viewModel.meeting)
+            }
+
             // Hover controls overlay
-            if showControls {
+            if showControls && viewModel.showHoverControls {
                 VStack {
                     Spacer()
 
                     HStack(spacing: 8) {
                         // Play
-                        if viewModel.voiceActivation {
+                        if viewModel.voiceActivation || viewModel.followSpeech {
                             Button(action: {
                                 openSettingsWindow() // TODO: open voice settings
                             }) {
@@ -323,81 +332,70 @@ struct PrompterContentView: View {
             NSApp.postEvent(event, atStart: true)
         }
     }
-
-    private var movingText: some View {
-        return VStack(spacing: viewModel.lineHeight) {
-            textBlock
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 32)
-    }
-
-    private var textBlock: some View {
-        let base = viewModel.text.isEmpty ? "Put some text in Settings..." : viewModel.text
-        let text = "\n" + base + "\n\n[the end]"
-
-        return Text(attributedText(from: text))
-            .multilineTextAlignment(viewModel.textAlignment.swiftUIAlignment)
-            .lineSpacing(viewModel.lineHeight)
-            .lineLimit(nil)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .center)
-    }
-
-    private func attributedText(from text: String) -> AttributedString {
-        var attributedString = AttributedString(text)
-
-        // Default font and color
-        let defaultFont = Font.system(size: viewModel.fontSize, weight: .regular, design: viewModel.fontDesign)
-        let defaultColor = viewModel.prompterTheme.textColor
-
-        // Apply default attributes to entire string
-        attributedString.font = defaultFont
-        attributedString.foregroundColor = defaultColor
-
-        // Find and style text in [brackets]
-        let pattern = "\\[[^\\]]+\\]"
-        if let regex = try? NSRegularExpression(pattern: pattern, options: []) {
-            let nsString = text as NSString
-            let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: nsString.length))
-
-            for match in matches {
-                let range = match.range
-                if let stringRange = Range(range, in: text) {
-                    let attributedRange = Range(stringRange, in: attributedString)
-                    if let attributedRange = attributedRange {
-                        // Make annotation text italic and dimmed
-                        attributedString[attributedRange].font = Font.system(size: viewModel.fontSize, weight: .regular, design: viewModel.fontDesign).italic()
-                        attributedString[attributedRange].foregroundColor = viewModel.prompterTheme.textColor.opacity(0.4)
-                    }
-                }
-            }
-        }
-
-        return attributedString
-    }
 }
 
-// MARK: - Height reader
-private struct HeightReader: View {
-    @Binding var height: CGFloat
+// MARK: - Cabeçalho do modo Respostas
+struct AnswerHeaderView: View {
+    @ObservedObject var viewModel: PrompterViewModel
+    @ObservedObject var meeting: MeetingAssistant
+
     var body: some View {
-        GeometryReader { proxy in
-            Color.clear
-                .onAppear { height = proxy.size.height }
-                .onChange(of: proxy.size) { _, newSize in
-                    height = newSize.height
+        let count = meeting.answers.count
+        let index = min(viewModel.answerIndex, max(count - 1, 0))
+        VStack {
+            HStack(spacing: 2) {
+                Text(viewModel.shownQuestion.isEmpty ? "Respostas" : viewModel.shownQuestion)
+                    .font(.system(size: max(9, viewModel.fontSize * 0.75), weight: .medium, design: viewModel.fontDesign).italic())
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .foregroundStyle(viewModel.questionRecorder.isActive ? Color.red : Color.primary)
+                    .opacity(viewModel.questionRecorder.isActive ? 1 : 0.75)
+                    .help(viewModel.shownQuestion)
+                Spacer(minLength: 4)
+                if count > 1, !viewModel.questionRecorder.isActive {
+                    button("chevron.left", help: "Resposta anterior (mais antiga)") { viewModel.showOlderAnswer(1) }
+                        .disabled(index >= count - 1)
+                    Text("\(count - index)/\(count)")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    button("chevron.right", help: "Resposta seguinte (mais nova)") { viewModel.showOlderAnswer(-1) }
+                        .disabled(index == 0)
                 }
+                if viewModel.shownAnswer?.isStreaming == true {
+                    ProgressView().controlSize(.mini).padding(.horizontal, 2)
+                }
+                button("doc.plaintext", help: "Voltar ao roteiro, onde estava (R)") { viewModel.showScript() }
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 14)
+            .frame(height: PrompterViewModel.answerHeaderHeight)
+            .foregroundStyle(viewModel.prompterTheme.textColor.opacity(0.85))
+            // A faixa da câmera fica acima do cabeçalho; o fundo opaco cobre as duas, para o texto
+            // que rola para cima sumir ali e não aparecer pelos lados da câmera.
+            .padding(.top, viewModel.topClearance)
+            .background(viewModel.prompterTheme.backgroundColor)
+            Spacer()
         }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private func button(_ name: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: name)
+                .font(.system(size: 10, weight: .bold))
+                .frame(width: 18, height: 18)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
 }
-
 
 // MARK: - Progress bar
 struct ProgressBarView: View {
     let currentOffset: CGFloat
     let totalHeight: CGFloat
     let theme: PrompterTheme
+    var topInset: CGFloat = 0
 
     private var progress: Double {
         guard totalHeight > 0 else { return 0 }
@@ -420,6 +418,7 @@ struct ProgressBarView: View {
         .padding(.trailing, 6)
         .padding(.bottom, 8)
         .padding(.vertical, 8)
+        .padding(.top, topInset)
         .allowsHitTesting(false)
     }
 }

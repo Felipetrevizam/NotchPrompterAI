@@ -7,6 +7,7 @@ enum SettingsTab: CaseIterable, Identifiable {
     case layout
     case behavior
     case voice
+    case meeting
     case shortcuts
 
     var id: Self { self }
@@ -18,6 +19,7 @@ enum SettingsTab: CaseIterable, Identifiable {
             case .layout: return "Layout"
             case .behavior: return "Behavior"
             case .voice: return "Voice"
+            case .meeting: return "Reunião"
             case .shortcuts: return "Shortcuts"
             }
         }
@@ -29,6 +31,7 @@ enum SettingsTab: CaseIterable, Identifiable {
         case .layout: return "macwindow"
         case .behavior: return "gearshape"
         case .voice: return "microphone"
+        case .meeting: return "person.2.wave.2"
         case .shortcuts: return "keyboard"
         }
     }
@@ -135,6 +138,8 @@ struct SettingsView: View {
                     BehaviorTabView(viewModel: viewModel)
                 case .voice:
                     VoiceTabView(viewModel: viewModel)
+                case .meeting:
+                    MeetingTabView(meeting: viewModel.meeting, recorder: viewModel.questionRecorder)
                 case .layout:
                     LayoutTabView(viewModel: viewModel)
                 case .shortcuts:
@@ -162,7 +167,7 @@ struct SettingsView: View {
                         }
                     }
                     .buttonStyle(.automatic)
-                    .disabled(viewModel.voiceActivation)
+                    .disabled(viewModel.voiceActivation || viewModel.followSpeech)
 
                     Button {
                         showResetConfirmation = true
@@ -345,6 +350,15 @@ struct AppearanceTabView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
 
+                SettingSlider(
+                    label: "Background opacity",
+                    value: $viewModel.opacity,
+                    range: 0.2...1.0,
+                    step: 0.05,
+                    unit: "",
+                    isPercentage: true
+                )
+
                 Divider()
 
                 Text("Fade Effects")
@@ -424,8 +438,54 @@ struct BehaviorTabView: View {
 
                 Divider()
 
+                Text("Roteiro")
+                    .font(.system(size: 13, weight: .medium))
+
+                Toggle(isOn: $viewModel.showAnnotations) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Mostrar [comentários]")
+                            .font(.system(size: 13))
+                        Text("Desligado, o prompter esconde o que está entre colchetes ([Slide N], [pausa], [notas]) e mostra só o texto a ler")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.checkbox)
+
+                Toggle(isOn: $viewModel.showSidePanel) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Painel lateral de navegação")
+                            .font(.system(size: 13))
+                        Text("Botões grandes ao lado do prompter: linhas, parágrafos, slides, fonte, velocidade e altura")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.checkbox)
+
+                Picker("Lado do painel", selection: $viewModel.sidePanelOnLeft) {
+                    Text("Direita").tag(false)
+                    Text("Esquerda").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .disabled(!viewModel.showSidePanel)
+
+                Divider()
+
                 Text("Mouse Interaction")
                     .font(.system(size: 13, weight: .medium))
+
+                SettingSlider(
+                    label: "Sensibilidade do scroll",
+                    value: $viewModel.scrollSensitivity,
+                    range: 0.2...3,
+                    step: 0.1,
+                    unit: "%",
+                    isPercentage: true
+                )
+                Text("100% = uma linha por clique da roda do mouse. Com \"Seguir minha fala\" ligado, rolar pausa o acompanhamento por 2,5 s; depois ele continua do ponto onde você deixou o texto.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
 
                 Toggle(isOn: $viewModel.pauseOnHover) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -484,10 +544,49 @@ struct BehaviorTabView: View {
 // MARK: - Voice Tab
 struct VoiceTabView: View {
     @ObservedObject var viewModel: PrompterViewModel
+    private let locales = ["pt-BR", "pt-PT", "en-US", "en-GB", "es-ES", "es-MX", "fr-FR", "de-DE", "it-IT"]
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top, spacing: 10) {
+                    Toggle("", isOn: $viewModel.followSpeech)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Seguir minha fala")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("O prompter acompanha o que você lê em voz alta. Se você improvisar, ele espera; palavras já lidas ficam esmaecidas.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                HStack {
+                    Text("Idioma da fala")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    Picker("", selection: $viewModel.speechLocale) {
+                        ForEach(locales, id: \.self) { Text($0).tag($0) }
+                    }
+                    .labelsHidden()
+                    .frame(width: 120)
+                    .onChange(of: viewModel.speechLocale) { _, _ in
+                        viewModel.restartFollowingIfNeeded()
+                    }
+                    Spacer()
+                    Button("Voltar ao início") { viewModel.reset() }
+                        .controlSize(.small)
+                }
+
+                FollowStatusView(viewModel: viewModel)
+
+                Divider()
+
                 HStack(alignment: .top, spacing: 10) {
                     Toggle("", isOn: $viewModel.voiceActivation)
                         .labelsHidden()
@@ -502,6 +601,9 @@ struct VoiceTabView: View {
                             .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .onChange(of: viewModel.voiceActivation) { _, enabled in
+                    if enabled { viewModel.followSpeech = false }
                 }
 
                 if viewModel.voiceActivation {
@@ -584,10 +686,12 @@ struct LayoutTabView: View {
                         get: { Double(viewModel.prompterHeight) },
                         set: { viewModel.prompterHeight = CGFloat($0) }
                     ),
-                    range: 80...500,
+                    range: 80...700,
                     step: 10,
                     unit: "px"
                 )
+
+                CameraSpaceNote(viewModel: viewModel)
 
                 Divider()
 
@@ -695,6 +799,13 @@ struct KeyboardTabView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
+                Text("Com o app em foco (fora de campos de texto): ↑/↓ linha, ⇧↑/↓ 5 linhas, ⌥↑/↓ parágrafo, [ e ] slide, 0, Home ou ⌘↑ início, End ou ⌘↓ fim, R roteiro ⇄ respostas, Q gravar a pergunta, espaço rolar/pausar, C [comentários], − e = fonte.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+
+                Text("Sempre ligado, com qualquer app em foco: ⌃⌥Q começa a gravar a pergunta; de novo, para e envia.")
+                    .font(.system(size: 11, weight: .medium))
+
                 if viewModel.enableGlobalKeyboardShortcuts {
                     Divider()
 
@@ -726,17 +837,15 @@ struct KeyboardTabView: View {
                             shortcut: "⌃ + ⌥ + →"
                         )
 
-                        ShortcutRow(
-                            icon: "arrow.up",
-                            title: "Scroll Up",
-                            shortcut: "⌃ + ⌥ + ↑"
-                        )
-
-                        ShortcutRow(
-                            icon: "arrow.down",
-                            title: "Scroll Down",
-                            shortcut: "⌃ + ⌥ + ↓"
-                        )
+                        ShortcutRow(icon: "arrow.up", title: "Subir / descer 1 linha", shortcut: "⌃ + ⌥ + ↑ / ↓")
+                        ShortcutRow(icon: "chevron.up.2", title: "Subir / descer 5 linhas", shortcut: "⌃ + ⌥ + ⇧ + ↑ / ↓")
+                        ShortcutRow(icon: "arrow.up.to.line", title: "Parágrafo anterior / próximo", shortcut: "⌃ + ⌥ + ⌘ + ↑ / ↓")
+                        ShortcutRow(icon: "forward.frame", title: "Slide anterior / próximo", shortcut: "⌃ + ⌥ + [ / ]")
+                        ShortcutRow(icon: "backward.end", title: "Voltar ao início", shortcut: "⌃ + ⌥ + 0")
+                        ShortcutRow(icon: "forward.end", title: "Ir ao fim", shortcut: "⌃ + ⌥ + E")
+                        ShortcutRow(icon: "text.bubble", title: "Mostrar / esconder [comentários]", shortcut: "⌃ + ⌥ + C")
+                        ShortcutRow(icon: "doc.plaintext", title: "Roteiro ⇄ respostas do Claude", shortcut: "⌃ + ⌥ + R")
+                        ShortcutRow(icon: "textformat.size", title: "Fonte menor / maior", shortcut: "⌃ + ⌥ + − / =")
                     }
 
                     Divider()
@@ -842,6 +951,33 @@ struct SettingSlider: View {
                 }
             }
             Slider(value: $value, in: range, step: step)
+        }
+    }
+}
+
+/// Espaço do topo tomado pela câmera e aviso quando sobra pouca altura para ler.
+private struct CameraSpaceNote: View {
+    @ObservedObject var viewModel: PrompterViewModel
+
+    var body: some View {
+        let minimum = viewModel.minimumUsefulPrompterHeight
+        VStack(alignment: .leading, spacing: 4) {
+            Text(viewModel.cameraWidth > 0
+                 ? "O texto começa \(Int(viewModel.topClearance)) px abaixo do topo, para não ficar atrás da câmera (\(Int(viewModel.cameraHiddenHeight - 4)) × \(Int(viewModel.cameraWidth)) px nesta tela)."
+                 : "Esta tela não tem câmera na borda; o texto começa \(Int(viewModel.topClearance)) px abaixo do topo.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if viewModel.prompterHeight < minimum {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text("Com esta altura sobram menos de 4 linhas abaixo da câmera nas respostas.")
+                        .font(.system(size: 11))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Usar \(Int(minimum)) px") { viewModel.prompterHeight = minimum }
+                        .controlSize(.small)
+                }
+            }
         }
     }
 }

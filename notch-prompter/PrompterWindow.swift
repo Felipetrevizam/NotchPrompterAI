@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Combine
+import PrompterCore
 
 final class PrompterWindow {
     private var window: NSWindow!
@@ -85,9 +86,42 @@ final class PrompterWindow {
         
         // Set initial screen recording visibility
         updateScreenRecordingVisibility(viewModel.hideFromScreenRecording)
+
+        // Tela trocada, resolução mudada, monitor conectado: reposiciona e mede a câmera de novo.
+        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.resizeWindow(width: self.viewModel.prompterWidth, height: self.viewModel.prompterHeight)
+            }
+            .store(in: &cancellables)
+        updateCameraArea(width: viewModel.prompterWidth, height: viewModel.prompterHeight)
     }
 
+    /// Mede quanto do topo do prompter fica atrás da câmera (ou acima da tela) na posição de
+    /// repouso e passa para o view model, que desce o texto e o cabeçalho para baixo dela.
+    private func updateCameraArea(width: CGFloat, height: CGFloat) {
+        guard let screen = getSelectedScreen() else { return }
+        let frame = topCenterFrame(width: width, height: height, screen: screen)
+        var camera = CameraArea.cameraRect(screenFrame: screen.frame, safeAreaTop: screen.safeAreaInsets.top,
+                                           leftAreaWidth: screen.auxiliaryTopLeftArea?.width ?? 0,
+                                           rightAreaWidth: screen.auxiliaryTopRightArea?.width ?? 0)
+        // Diagnóstico: `--fake-camera <altura> <largura>` simula a câmera numa tela sem ela.
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "--fake-camera"), i + 2 < args.count,
+           let h = Double(args[i + 1]), let w = Double(args[i + 2]) {
+            camera = CGRect(x: screen.frame.midX - w / 2, y: screen.frame.maxY - h, width: w, height: h)
+        }
+        let hidden = CameraArea.hiddenHeight(windowFrame: frame, screenFrame: screen.frame, camera: camera)
+        if viewModel.cameraHiddenHeight != hidden { viewModel.cameraHiddenHeight = hidden }
+        let width = camera?.width ?? 0
+        if viewModel.cameraWidth != width { viewModel.cameraWidth = width }
+    }
+
+    var nsWindow: NSWindow { window }
+
     func show() {
+        updateCameraArea(width: viewModel.prompterWidth, height: viewModel.prompterHeight)
         guard let screen = getSelectedScreen() else {
             window.center()
             window.makeKeyAndOrderFront(nil)
@@ -100,7 +134,14 @@ final class PrompterWindow {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    /// Posição do prompter quando visível (mesmo durante a animação de esconder).
+    var restingFrame: NSRect {
+        guard let screen = getSelectedScreen() else { return window.frame }
+        return topCenterFrame(width: viewModel.prompterWidth, height: viewModel.prompterHeight, screen: screen)
+    }
+
     private func resizeWindow(width: CGFloat, height: CGFloat) {
+        updateCameraArea(width: width, height: height)
         guard let screen = getSelectedScreen() else { return }
         let frame = topCenterFrame(width: width, height: height, screen: screen)
 
