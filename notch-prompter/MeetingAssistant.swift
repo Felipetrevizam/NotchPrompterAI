@@ -73,6 +73,8 @@ final class MeetingAssistant: ObservableObject {
     @Published var pastedContext = ""
     /// Notas e perguntas previstas (vindas do MCP). Salvas só neste Mac.
     @Published private(set) var prep = MeetingPrep()
+    @Published private(set) var prepSaveError = ""
+    private var warmTimer: Timer?
 
     private(set) var knowledgeBaseText = ""
     private var conversationText = ""
@@ -82,7 +84,12 @@ final class MeetingAssistant: ObservableObject {
     var combinedKnowledge: String {
         ClaudeProtocol.knowledge(documents: knowledgeBaseText, pastedContext: pastedContext,
                                  conversation: conversationText, conversationTitle: conversationTitle,
-                                 prep: prep.knowledgeText)
+                                 prep: prep.knowledgeText, script: scriptText)
+    }
+
+    /// Roteiro do prompter: amostra do jeito de falar da pessoa e fonte das respostas.
+    var scriptText = "" {
+        didSet { if scriptText != oldValue { warmCacheSoon() } }
     }
 
     // MARK: Internos
@@ -138,9 +145,13 @@ final class MeetingAssistant: ObservableObject {
         $showAnswerInPrompter.dropFirst().sink { defaults.set($0, forKey: Keys.showInPrompter) }.store(in: &cancellables)
 
         pastedContext = (try? String(contentsOf: Self.pastedContextFile, encoding: .utf8)) ?? ""
-        if let data = try? Data(contentsOf: Self.prepFile),
-           let saved = try? JSONDecoder().decode(MeetingPrep.self, from: data) {
-            prep = saved
+        if let data = try? Data(contentsOf: Self.prepFile) {
+            if let saved = try? JSONDecoder().decode(MeetingPrep.self, from: data) {
+                prep = saved
+            } else {
+                // Arquivo ilegível: guarda uma cópia antes que a próxima gravação passe por cima.
+                _ = backUpPrep("ilegivel")
+            }
         }
         $pastedContext.dropFirst()
             .debounce(for: .seconds(1.5), scheduler: DispatchQueue.main)
@@ -488,12 +499,49 @@ final class MeetingAssistant: ObservableObject {
         savePrep()
     }
 
-    func addExpectedQA(question: String, answer: String) {
-        prep.add(qa: .init(question: question, answer: answer))
+    /// Devolve false se a lista está cheia.
+    @discardableResult
+    func addExpectedQA(question: String, answer: String) -> Bool {
+        let added = prep.add(qa: .init(question: question, answer: answer))
+        if added { savePrep() }
+        return added
+    }
+
+    /// Edição pela tela de perguntas previstas (a mesma lista do MCP).
+    func editExpected(_ change: (inout [MeetingPrep.ExpectedQA]) -> Void) {
+        let before = prep.expectedQA
+        change(&prep.expectedQA)
+        if prep.expectedQA != before { savePrep() }
+    }
+
+    /// Aplica uma importação já confirmada. Copia a lista atual antes; sem a cópia, não importa.
+    func importExpected(_ plan: ExpectedQuestions.ImportPlan) -> Bool {
+        guard backUpPrep("antes-de-importar") else { return false }
+        (plan.updated + plan.added).forEach { prep.add(qa: $0) }
         savePrep()
+        return true
+    }
+
+    /// Cópia de preparacao.json em "backups", ao lado dele.
+    private func backUpPrep(_ reason: String) -> Bool {
+        let files = FileManager.default
+        guard files.fileExists(atPath: Self.prepFile.path) else { return true } // nada a perder
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.dateFormat = "yyyy-MM-dd-HHmmss-SSS"
+        let folder = Self.prepFile.deletingLastPathComponent().appendingPathComponent("backups", isDirectory: true)
+        do {
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            try files.copyItem(at: Self.prepFile, to: folder.appendingPathComponent("preparacao-\(stamp.string(from: Date()))-\(reason).json"))
+            return true
+        } catch {
+            NSLog("[preparação] cópia de segurança falhou: %@", error.localizedDescription)
+            return false
+        }
     }
 
     func clearPrep(includeContext: Bool) {
+        _ = backUpPrep("antes-de-limpar")
         prep = MeetingPrep()
         if includeContext { pastedContext = "" }
         savePrep()
@@ -501,9 +549,17 @@ final class MeetingAssistant: ObservableObject {
 
     private func savePrep() {
         if let data = try? JSONEncoder().encode(prep) {
-            try? data.write(to: Self.prepFile, options: .atomic)
+            do { try data.write(to: Self.prepFile, options: .atomic); prepSaveError = "" } catch {
+                prepSaveError = "Não consegui salvar: \(error.localizedDescription)"
+            }
         }
-        warmCache()
+        warmCacheSoon()
+    }
+
+    /// Prepara o Claude com a base nova depois que a edição para (a cada tecla seria um processo novo).
+    private func warmCacheSoon() {
+        warmTimer?.invalidate()
+        warmTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: false) { [weak self] _ in self?.warmCache() }
     }
 
     /// Teste: fecha o processo do Claude, para o próximo abrir com o ambiente simulado.
@@ -543,8 +599,10 @@ final class MeetingAssistant: ObservableObject {
         knowledgeFolder = folder
         isLoadingKnowledge = true
         knowledgeSummary = "Lendo \(folder.lastPathComponent)…"
+        let script = scriptText.isEmpty ? UserDefaults.standard.string(forKey: "PrompterText") ?? "" : scriptText
+        let reserved = script.count + prep.knowledgeText.count
         Task.detached(priority: .userInitiated) { [weak self] in
-            let (text, files, failures, skipped) = Self.readKnowledge(folder)
+            let (text, files, failures, skipped) = Self.readKnowledge(folder, reserved: reserved)
             await MainActor.run {
                 // Uma leitura mais lenta de uma pasta anterior não substitui a pasta escolhida depois.
                 guard let self, self.knowledgeFolder == folder else { return }
@@ -583,7 +641,7 @@ final class MeetingAssistant: ObservableObject {
 
     /// Lê a pasta: primeiro os arquivos da pasta principal (dissertação, notas, perguntas), depois
     /// as subpastas, até o limite. Devolve texto, arquivos lidos, falhas e os que ficaram de fora.
-    private static func readKnowledge(_ folder: URL) -> (String, [String], [String], [String]) {
+    private static func readKnowledge(_ folder: URL, reserved: Int) -> (String, [String], [String], [String]) {
         var parts: [String] = []
         var files: [String] = []
         var failures: [String] = []
@@ -602,6 +660,8 @@ final class MeetingAssistant: ObservableObject {
             depth($0) != depth($1) ? depth($0) < depth($1)
                 : $0.path.localizedStandardCompare($1.path) == .orderedAscending
         }
+        // O roteiro e as perguntas previstas dividem o mesmo limite, e vêm antes dos documentos.
+        let knowledgeCharacterBudget = max(Self.knowledgeCharacterBudget - reserved, 200_000)
         var total = 0
         var full = false
         for url in urls {

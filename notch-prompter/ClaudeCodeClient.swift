@@ -119,6 +119,8 @@ final class ClaudeCodeClient {
     /// Abre o processo antes da primeira pergunta, para ela já sair rápida.
     func prewarm(model: String, systemPrompt: String) {
         queue.async { [self] in
+            // Base nova no meio de uma resposta: não derruba a resposta. A próxima pergunta já troca.
+            guard !busy else { return }
             _ = try? ensureSession(model: model, systemPrompt: systemPrompt, forceRestart: false)
         }
     }

@@ -173,7 +173,9 @@ extension PrompterViewModel {
             case "add_expected_qa":
                 let question = try ControlTools.string(args, "question", max: ControlTools.maxQACharacters)!
                 let answer = try ControlTools.string(args, "answer", max: ControlTools.maxQACharacters)!
-                meeting.addExpectedQA(question: question, answer: answer)
+                guard meeting.addExpectedQA(question: question, answer: answer) else {
+                    return (false, "A lista está cheia (\(ControlTools.maxQA) perguntas previstas). Apague alguma no app antes.")
+                }
                 return (true, "Pergunta prevista salva. Total: \(meeting.prep.expectedQA.count).")
 
             case "clear_meeting_prep":

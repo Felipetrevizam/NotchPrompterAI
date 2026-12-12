@@ -6,7 +6,7 @@
 2. Em Ajustes → Reunião, confira se o resumo da pasta mostra os arquivos que importam. Os da pasta principal entram primeiro; as referências que não cabem ficam de fora.
 3. Faça uma chamada de teste com outra pessoa, compartilhando a tela do mesmo jeito que vai compartilhar na defesa. Pergunte se ela vê o prompter.
 4. Na mesma chamada, peça uma pergunta longa e grave com o botão do microfone.
-5. Deixe as perguntas previstas impressas ou abertas no celular. É o plano B se a internet ou o Claude falhar.
+5. Revise as respostas em Ajustes → Perguntas previstas: quando a pergunta for parecida, elas aparecem quase ao pé da letra. Deixe-as também impressas ou abertas no celular. É o plano B se a internet ou o Claude falhar.
 
 ## Uma hora antes
 

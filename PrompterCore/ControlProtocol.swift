@@ -239,11 +239,30 @@ public struct MeetingPrep: Codable, Equatable, Sendable {
         public init(title: String, text: String) { self.title = title; self.text = text }
     }
 
-    public struct ExpectedQA: Codable, Equatable, Sendable {
+    public struct ExpectedQA: Codable, Equatable, Identifiable, Sendable {
+        /// Só para a tela (não vai para o arquivo nem conta na comparação).
+        public var id = UUID()
         public var question: String
         public var answer: String
-        public init(question: String, answer: String) { self.question = question; self.answer = answer }
+        public var source: String?
+        public var keywords: String?
+
+        public init(question: String, answer: String, source: String? = nil, keywords: String? = nil) {
+            self.question = question
+            self.answer = answer
+            self.source = source
+            self.keywords = keywords
+        }
+
+        private enum CodingKeys: String, CodingKey { case question, answer, source, keywords }
+
+        public static func == (a: Self, b: Self) -> Bool {
+            a.question == b.question && a.answer == b.answer && a.source == b.source && a.keywords == b.keywords
+        }
     }
+
+    /// Duas perguntas com a mesma chave são a mesma pergunta (sem acento, pontuação e maiúsculas).
+    public static func key(_ question: String) -> String { TextNormalizer.words(question).joined(separator: " ") }
 
     public var notes: [Note] = []
     public var expectedQA: [ExpectedQA] = []
@@ -262,19 +281,36 @@ public struct MeetingPrep: Codable, Equatable, Sendable {
         if notes.count > ControlTools.maxNotes { notes.removeFirst(notes.count - ControlTools.maxNotes) }
     }
 
-    /// Pergunta nova; a mesma pergunta é substituída.
-    public mutating func add(qa: ExpectedQA) {
-        let key = TextNormalizer.normalize(qa.question)
-        expectedQA.removeAll { TextNormalizer.normalize($0.question) == key }
+    /// Pergunta nova no fim; a mesma pergunta é atualizada no lugar, com a fonte e as palavras-chave
+    /// que já tinha. Devolve false se a lista está cheia: nunca apaga uma antiga para caber.
+    @discardableResult
+    public mutating func add(qa: ExpectedQA) -> Bool {
+        let key = Self.key(qa.question)
+        if let index = expectedQA.firstIndex(where: { Self.key($0.question) == key }) {
+            expectedQA[index].question = qa.question
+            expectedQA[index].answer = qa.answer
+            if let source = qa.source { expectedQA[index].source = source }
+            if let keywords = qa.keywords { expectedQA[index].keywords = keywords }
+            return true
+        }
+        guard expectedQA.count < ControlTools.maxQA else { return false }
         expectedQA.append(qa)
-        if expectedQA.count > ControlTools.maxQA { expectedQA.removeFirst(expectedQA.count - ControlTools.maxQA) }
+        return true
     }
 
     /// Texto para a base: perguntas previstas primeiro, depois as notas.
     public var knowledgeText: String {
         var parts: [String] = []
-        if !expectedQA.isEmpty {
-            let list = expectedQA.map { "P: \($0.question)\nR: \($0.answer)" }.joined(separator: "\n\n")
+        // Na tela, uma pergunta pode estar pela metade: sem resposta, ainda não entra na base.
+        let ready = expectedQA.filter { !Self.key($0.question).isEmpty && !$0.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if !ready.isEmpty {
+            let list = ready.map { item in
+                var lines = ["P: \(item.question)"]
+                if let keywords = item.keywords, !keywords.isEmpty { lines.append("Palavras-chave: \(keywords)") }
+                lines.append("R: \(item.answer)")
+                if let source = item.source, !source.isEmpty { lines.append("Fonte da resposta: \(source)") }
+                return lines.joined(separator: "\n")
+            }.joined(separator: "\n\n")
             parts.append("### Fonte: prevista (perguntas e respostas preparadas; use primeiro quando a pergunta for parecida)\n\n\(list)")
         }
         for note in notes {
