@@ -107,6 +107,14 @@ enum ScrollSelfTest {
         note(String(format: "altura da linha %.1f, texto %.1f, offset máximo %.1f", lineHeight, layout.textHeight, vm.maxOffset))
         snapshot(prompterWindow, "01-inicio")
         snapshot(sidePanelWindow, "00-painel")
+        if let panel = sidePanelWindow, let view = panel.contentView {
+            note("painel: \(NSStringFromRect(panel.frame))")
+            check(panel.frame.height < 150, "painel com 3 linhas de botões: \(Int(panel.frame.width)) × \(Int(panel.frame.height))")
+            check(NSScreen.screens.contains { $0.frame.contains(panel.frame) }, "painel inteiro dentro da tela")
+            // A alça fica nos 14 pt de cima (a janela conta de baixo para cima).
+            let hit = view.hitTest(NSPoint(x: view.frame.midX, y: view.isFlipped ? 9 : view.frame.height - 9))
+            check(hit.map { String(describing: type(of: $0)).contains("HandleView") } == true, "alça do topo recebe o arraste")
+        }
 
         // Linhas: cada passo anda uma linha real.
         let tops = layout.lineTops
