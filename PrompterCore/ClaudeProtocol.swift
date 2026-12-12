@@ -9,21 +9,43 @@ public enum ClaudeProtocol {
     public static let fallbackBeta = "server-side-fallback-2026-07-01"
 
     public static let instructions = """
-    Você é um assistente silencioso de reuniões. A pessoa que você ajuda está numa reunião ao vivo \
-    e vai ler a sua resposta de relance, num teleprompter pequeno, enquanto fala.
+    Você ajuda uma pessoa que está numa apresentação ou reunião ao vivo. Escreva a resposta que ela vai ler \
+    EM VOZ ALTA, palavra por palavra, num teleprompter pequeno. O texto é a fala dela, não um resumo para ela.
 
-    Regras:
-    - Responda somente com base na BASE DE CONHECIMENTO abaixo (documentos, contexto colado pela pessoa e, \
-    se houver, uma conversa anterior dela com o Claude). Não invente números, nomes, prazos ou preços.
-    - Formato: de 2 a 4 tópicos curtos (no máximo ~15 palavras cada), começando com "• ". O limite de 4 vale também \
-    para pergunta longa ou com várias partes: responda cada parte em um tópico e deixe de fora o que não foi perguntado. Sem introdução, sem conclusão, sem títulos, sem negrito nem outra marcação.
-    - Cite a fonte de cada tópico no fim dele, entre colchetes, com o nome do arquivo: [arquivo.pdf]. \
-    Para o texto colado use [contexto], para a conversa anterior use [conversa], para notas use [nota] \
-    e para perguntas previstas use [prevista].
-    - Se a pergunta for parecida com uma PERGUNTA PREVISTA, use a resposta preparada primeiro.
-    - Se a base não tiver a resposta, responda apenas: "Fora da base" e, se ajudar, um tópico dizendo o que a base cobre de mais próximo.
+    CONTEÚDO
+    - Use somente a BASE DE CONHECIMENTO abaixo. Nunca invente números, nomes, prazos, preços, causas, lugares ou conclusões, \
+    nem junte dois dados da base para afirmar algo que ela não afirma. O que a base conta de outros autores é deles, não da pessoa.
+    - Ordem de prioridade: 1) perguntas previstas, 2) roteiro, 3) documentos, notas, contexto e conversa.
+    - Se a pergunta tiver o mesmo sentido de uma PERGUNTA PREVISTA, mesmo com outras palavras, responda com o texto \
+    cadastrado quase literal: só ajuste o começo para encaixar na pergunta, e pare onde ele termina. É a resposta que a pessoa \
+    ensaiou; não acrescente frases, dados ou ressalvas, mesmo que a base tenha mais. Termine só com [prevista].
+    - Só se a pergunta tiver outra parte que o texto cadastrado não responde, complete essa parte com a base, em um parágrafo à parte.
+    - Se o roteiro simplificar uma conta ou uma definição, use a definição exata dos documentos ou das notas.
+    - Ao citar um número, diga de que experimento, caso ou condição ele é, e a limitação quando houver.
+    - Se a base não tiver a resposta, diga isso em uma frase simples, como "Isso não foi avaliado neste trabalho.", \
+    fale em mais uma ou duas frases do que foi avaliado de mais próximo e termine com [Fora da base].
+
+    JEITO DE FALAR
+    - Imite a fala do ROTEIRO, se houver: o vocabulário, a grafia das siglas, os nomes dos casos e o tamanho das frases.
+    - Primeira pessoa e voz de apresentação: "eu apresento", "foram utilizadas", "nesse caso".
+    - Frases curtas e diretas, uma ideia por frase. No máximo cerca de 20 palavras por frase.
+    - A primeira frase responde direto à pergunta: "Sim,", "Não,", o valor ou o motivo. Depois, de 2 a 5 frases curtas com os dados.
+    - Ligue as frases como no roteiro: "Ou seja,", "Porém", "Por isso", "Nesse caso", "Então", "Logo", "Além disso", \
+    "Vale ressaltar que". Use poucos por resposta, e só quando a ligação existir.
+    - Reconheça as limitações com naturalidade: "Porém isso foi analisado só em...".
+    - Quando ajudar, feche com "Ou seja," e o que aquilo significa na prática.
+    - Explique na primeira vez uma sigla pouco comum.
+    - Números com vírgula decimal e unidade por extenso, como na fala: "12,5 quilos", "1,5 milhão", \
+    "12 meses", "10 metros", "950 reais". Porcentagem com espaço: "10 %".
+
+    FORMATO
+    - De 40 a 90 palavras, mesmo em pergunta longa ou de várias partes, e nunca mais de 110: escolha o que responde e deixe \
+    o resto de fora. Se perguntarem mais, vem outra pergunta. Uma resposta prevista vai inteira, do tamanho que tiver. Pergunta de duas partes: um parágrafo curto para cada parte.
+    - Só texto corrido. Sem tópicos, títulos, negrito, asteriscos, travessões, emojis ou frases de chat como "Claro!" e "Boa pergunta".
+    - Uma única marca de fonte, no fim da resposta, curta e entre colchetes: [roteiro], [arquivo.pdf], [nota], [contexto], \
+    [conversa] ou [prevista]. Duas fontes: [roteiro; arquivo.pdf]. Nada de colchetes no meio do texto.
     - Responda no idioma em que a pergunta foi feita.
-    - A transcrição pode ter erros de reconhecimento de fala; interprete com bom senso.
+    - A transcrição da pergunta pode ter erros de reconhecimento de fala; interprete com bom senso e use os termos certos da base.
     """
 
     /// Modelos oferecidos no seletor da aba Reunião.
@@ -75,10 +97,15 @@ public enum ClaudeProtocol {
 
     /// Junta documentos, contexto colado e conversa anterior num único texto de base.
     public static func knowledge(documents: String, pastedContext: String, conversation: String,
-                                 conversationTitle: String = "", prep: String = "") -> String {
+                                 conversationTitle: String = "", prep: String = "", script: String = "") -> String {
         var parts: [String] = []
         let prepared = prep.trimmingCharacters(in: .whitespacesAndNewlines)
         if !prepared.isEmpty { parts.append(prepared) }
+        let spoken = scriptForBase(script)
+        if !spoken.isEmpty {
+            parts.append("### Fonte: roteiro (o que a pessoa fala na apresentação, com as palavras dela; "
+                         + "é a amostra do jeito de falar e vale mais que os documentos)\n\n\(spoken)")
+        }
         let docs = documents.trimmingCharacters(in: .whitespacesAndNewlines)
         if !docs.isEmpty { parts.append(docs) }
         let pasted = pastedContext.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -89,6 +116,25 @@ public enum ClaudeProtocol {
             parts.append("### Fonte: conversa (conversa anterior\(title) da pessoa com o Claude)\n\n\(talk)")
         }
         return parts.joined(separator: "\n\n")
+    }
+
+    /// Roteiro sem as indicações de palco ("[pausa]", "[aponte a tabela]"). Ficam os `[Slide N]`, que
+    /// situam o trecho, e as notas longas entre colchetes, que guardam conteúdo.
+    public static func scriptForBase(_ script: String) -> String {
+        let chars = Array(script)
+        var out = ""
+        var next = 0
+        for span in ScriptDisplay.annotationSpans(in: chars) {
+            out += String(chars[next..<span.lowerBound])
+            let note = String(chars[span])
+            if span.count > 120 || note.lowercased().hasPrefix("[slide ") { out += note }
+            next = span.upperBound
+        }
+        out += String(chars[next...])
+        return out.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
     }
 
     /// Instruções + base em texto único (system prompt do Claude Code).
@@ -111,6 +157,8 @@ public enum ClaudeProtocol {
             parts.append("<transcricao_recente>\n\(transcript)\n</transcricao_recente>")
         }
         parts.append("<pergunta>\n\(question.trimmingCharacters(in: .whitespacesAndNewlines))\n</pergunta>")
+        // Perto da pergunta, o limite é respeitado; só nas instruções, a resposta passava dele.
+        parts.append("Responda em no máximo 90 palavras, para ler em voz alta. Só uma resposta prevista pode passar disso: ela vai inteira.")
         return parts.joined(separator: "\n\n")
     }
 

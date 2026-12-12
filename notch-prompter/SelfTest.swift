@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import ScreenCaptureKit
 import PrompterCore
 
@@ -26,6 +27,14 @@ enum ScrollSelfTest {
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 await runQuestions(vm, plan: plan)
+            }
+            return
+        }
+        if let i = args.firstIndex(where: { $0 == "--self-test-expected" || $0 == "--self-test-expected-reopen" }), i + 1 < args.count {
+            let plan = URL(fileURLWithPath: args[i + 1])
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                await runExpected(vm, plan: plan, reopened: args[i] == "--self-test-expected-reopen")
             }
             return
         }
@@ -851,6 +860,7 @@ enum ScrollSelfTest {
         var at: Double?          // segundos depois de começar a falar
         var snap: Bool?
         var external: Bool?      // outro app já está falando: só grava
+        var typed: Bool?         // campo de pergunta, sem voz
         var micFile: String?     // toca este arquivo no lugar do microfone (com source "mic" e external)
         var preroll: Double?     // a fala começa N segundos antes do clique (a chamada já está tocando)
         var clickAfter: Double?  // clica para parar N segundos depois da fala
@@ -906,6 +916,15 @@ enum ScrollSelfTest {
     }
 
     private static func runQuestion(_ vm: PrompterViewModel, _ item: PlannedQuestion, plan: QuestionPlan) async -> [String: Any] {
+        if item.typed == true {
+            let sentAt = Date()
+            vm.meeting.ask(item.say)
+            var result: [String: Any] = ["tag": item.tag, "said": item.say, "heard": item.say, "speech": 0, "cutEarly": false, "stop": "digitada", "endToQuestion": 0]
+            await collectAnswer(vm, item, sentAt: sentAt, into: &result)
+            result["memoryMB"] = memoryMB()
+            result["cpuPercent"] = 0
+            return result
+        }
         let recorder = vm.questionRecorder
         recorder.source = item.source == "mic" ? .microphone : .meetingAudio
         if let file = item.micFile { MicrophoneSource.testFile = URL(fileURLWithPath: file) }
@@ -984,37 +1003,151 @@ enum ScrollSelfTest {
             "liveChars": maxLive, "issue": recorder.issue?.message ?? "",
             "events": Array(recorder.events.filter { $0.contains("[") || $0.contains("leitura") }.suffix(12))
         ]
-        if item.ask == true, let sentAt = heardAt {
-            var first: Double?
-            var notices: [String] = []
-            for _ in 0..<1200 {
-                await settle(0.1)
-                guard let answer = vm.meeting.answers.first else { continue }
-                if first == nil, !answer.text.isEmpty { first = Date().timeIntervalSince(sentAt) }
-                if let n = answer.notice, notices.last != n {
-                    notices.append(n)
-                    snapshot(prompterWindow, "\(item.tag)-aviso-\(notices.count)")
-                }
-                if notices.count == 1, item.event == "offline", item.tag.hasSuffix("volta") { ClaudeCodeClient.simulateOffline = false }
-                if !answer.isStreaming { break }
-            }
-            let answer = vm.meeting.answers.first
-            result["first"] = first ?? -1
-            result["total"] = Date().timeIntervalSince(sentAt)
-            result["answer"] = answer?.text ?? ""
-            result["warning"] = answer?.warning ?? ""
-            result["notices"] = notices
-            result["answerMode"] = vm.answerMode
-            if item.snap == true || answer?.warning != nil {
-                await settle(0.5)
-                snapshot(prompterWindow, "\(item.tag)-resposta")
-            }
-        }
+        if item.ask == true, let sentAt = heardAt { await collectAnswer(vm, item, sentAt: sentAt, into: &result) }
         recorder.clearProblem()
         result["memoryMB"] = memoryMB()
         result["cpuPercent"] = (cpuSeconds() - cpu0) / Date().timeIntervalSince(t0) * 100
         await settle(0.5)
         return result
+    }
+
+    private static func collectAnswer(_ vm: PrompterViewModel, _ item: PlannedQuestion, sentAt: Date, into result: inout [String: Any]) async {
+        var first: Double?
+        var notices: [String] = []
+        for _ in 0..<1200 {
+            await settle(0.1)
+            guard let answer = vm.meeting.answers.first else { continue }
+            if first == nil, !answer.text.isEmpty { first = Date().timeIntervalSince(sentAt) }
+            if let n = answer.notice, notices.last != n {
+                notices.append(n)
+                snapshot(prompterWindow, "\(item.tag)-aviso-\(notices.count)")
+            }
+            if notices.count == 1, item.event == "offline", item.tag.hasSuffix("volta") { ClaudeCodeClient.simulateOffline = false }
+            if !answer.isStreaming { break }
+        }
+        let answer = vm.meeting.answers.first
+        result["first"] = first ?? -1
+        result["total"] = Date().timeIntervalSince(sentAt)
+        result["answer"] = answer?.text ?? ""
+        result["warning"] = answer?.warning ?? ""
+        result["notices"] = notices
+        result["answerMode"] = vm.answerMode
+        if item.snap == true || answer?.warning != nil {
+            await settle(0.5)
+            snapshot(prompterWindow, "\(item.tag)-resposta")
+        }
+    }
+
+    // MARK: Perguntas previstas
+
+    private struct ExpectedPlan: Decodable {
+        struct Item: Decodable { let question: String; let answer: String; let source: String }
+        let items: [Item]
+    }
+
+    /// Posição horizontal de cada botão na janela do teste.
+    private enum Button: Double { case add = 56, duplicate = 142, up = 428, down = 474 }
+
+    private static func views<T: NSView>(_ type: T.Type, in view: NSView?) -> [T] {
+        guard let view else { return [] }
+        return ((view as? T).map { [$0] } ?? []) + view.subviews.flatMap { views(type, in: $0) }
+    }
+
+    /// `--self-test-expected <plano.json>`: cadastra perguntas digitando na aba, edita, ordena, duplica
+    /// e confere o arquivo salvo. `--self-test-expected-reopen`: confere depois de reabrir e apaga só elas.
+    static func runExpected(_ vm: PrompterViewModel, plan url: URL, reopened: Bool) async {
+        log = []; failures = 0
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard let data = try? Data(contentsOf: url), let plan = try? JSONDecoder().decode(ExpectedPlan.self, from: data) else { return NSApp.terminate(nil) }
+        let meeting = vm.meeting
+        func current() -> [MeetingPrep.ExpectedQA] { meeting.prep.expectedQA }
+        func index(_ question: String) -> Int? { current().firstIndex { $0.question == question } }
+        let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 510, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
+        window.title = "Autoteste"
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ExpectedQuestionsTabView(meeting: meeting)
+            .frame(width: 510, height: 640).background(Color(nsColor: .windowBackgroundColor)))
+        window.makeKeyAndOrderFront(nil)
+        await settle(1)
+        let edited = plan.items[0].answer + " Editada."
+
+        func type(_ text: String, into view: NSView?) async {
+            guard let view else { return check(false, "campo não encontrado") }
+            window.makeFirstResponder(view)
+            await settle(0.2)
+            guard let editor = (view as? NSTextView) ?? (view as? NSTextField)?.currentEditor() as? NSTextView else { return check(false, "campo sem edição") }
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: editor.selectedRange())
+            await settle(0.3)
+        }
+        func field(_ placeholder: String) -> NSView? { views(NSTextField.self, in: window.contentView).first { $0.placeholderString == placeholder } }
+        func answerEditor() -> NSView? { views(NSTextView.self, in: window.contentView).first { !$0.isFieldEditor } }
+        // Os botões do SwiftUI não são NSView: o clique vai na posição deles, na linha logo abaixo da lista.
+        func click(_ button: Button) async {
+            guard let list = views(NSScrollView.self, in: window.contentView).first(where: { $0.documentView is NSTableView }) else {
+                return check(false, "lista não encontrada")
+            }
+            let point = NSPoint(x: button.rawValue, y: list.convert(list.bounds, to: nil).minY - 20)
+            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                guard let event = NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                     windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return }
+                NSApp.postEvent(event, atStart: false)
+            }
+            await settle(0.7)
+        }
+
+        if !reopened {
+            let before = current()
+            for item in plan.items {
+                await click(.add)
+                await type(item.question, into: field("Pergunta"))
+                await type(item.answer, into: answerEditor())
+                await type(item.source, into: field("Fonte (opcional)"))
+            }
+            check(Array(current().dropLast(plan.items.count)) == before, "as \(before.count) perguntas que já existiam continuam iguais")
+            check(current().suffix(plan.items.count).map(\.answer) == plan.items.map(\.answer), "\(plan.items.count) perguntas cadastradas pela tela")
+            snapshot(window, "previstas-tela")
+            // Ordenar, duplicar e excluir a cópia (a última cadastrada está escolhida).
+            let last = plan.items[plan.items.count - 1].question
+            await click(.up)
+            check(index(last) == current().count - 2, "ordenou")
+            await click(.down)
+            check(index(last) == current().count - 1, "voltou à ordem")
+            await click(.duplicate)
+            check(current().count == before.count + plan.items.count + 1, "duplicou")
+            meeting.editExpected { $0.removeAll { $0.question == last + " (cópia)" } }
+            // Editar pela tela: a lista mostra só a encontrada na busca.
+            await type(plan.items[0].question, into: field("Buscar"))
+            snapshot(window, "previstas-busca")
+            if let table = views(NSTableView.self, in: window.contentView).first {
+                check(table.numberOfRows == 1, "busca encontrou \(table.numberOfRows)")
+                table.selectRowIndexes([0], byExtendingSelection: false)
+                await settle(0.5)
+                await type(edited, into: answerEditor())
+            } else { check(false, "lista não encontrada") }
+            check(index(plan.items[0].question).map { current()[$0].answer } == edited, "editou pela tela")
+            // Importação: uma nova, uma atualizada, uma igual.
+            let file = ExpectedQuestions.markdown([.init(question: "Pergunta nova do arquivo de teste?", answer: "Resposta nova."),
+                                                   .init(question: plan.items[1].question, answer: plan.items[1].answer + " Do arquivo."),
+                                                   .init(question: last, answer: plan.items[plan.items.count - 1].answer)])
+            let plan2 = ExpectedQuestions.plan(importing: ExpectedQuestions.parse(file), into: current())
+            check(plan2.added.count == 1 && plan2.updated.count == 1 && plan2.unchanged == 1, "resumo da importação")
+            check(meeting.importExpected(plan2), "importou com cópia de segurança")
+            check(Array(current().prefix(before.count)) == before, "importar não mexeu nas que já existiam")
+            let all = current()
+            check(ExpectedQuestions.plan(importing: ExpectedQuestions.parse(ExpectedQuestions.markdown(all)), into: all).unchanged == all.count,
+                  "exportar e importar devolve a mesma lista (\(all.count))")
+            meeting.editExpected { $0.removeAll { $0.question == "Pergunta nova do arquivo de teste?" } }
+        } else {
+            check(index(plan.items[0].question).map { current()[$0].answer } == edited, "edição continua depois de reabrir")
+            check(index(plan.items[1].question).map { current()[$0].answer } == plan.items[1].answer + " Do arquivo.", "importada continua depois de reabrir")
+            check(plan.items.allSatisfy { item in index(item.question).map { current()[$0].source } == item.source }, "fontes continuam")
+            meeting.editExpected { list in list.removeAll { item in plan.items.contains { $0.question == item.question } } }
+            check(plan.items.allSatisfy { index($0.question) == nil }, "apagou só as de teste; ficaram \(current().count)")
+        }
+        note(failures == 0 ? "TUDO OK" : "\(failures) FALHA(S)")
+        try? log.joined(separator: "\n").write(to: dir.appendingPathComponent("relatorio-previstas\(reopened ? "-reabrir" : "").txt"), atomically: true, encoding: .utf8)
+        NSApp.terminate(nil)
     }
 
     // MARK: Esconder das gravações

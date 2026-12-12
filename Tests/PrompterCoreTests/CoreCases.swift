@@ -34,6 +34,9 @@ enum CoreCases {
     static let all: [(name: String, run: () throws -> Void)] = [
         ("parcial que recomeça depois de uma pausa", partialRestart),
         ("falhas do Claude Code viram instruções", claudeCodeFailures),
+        ("perguntas previstas: arquivo e importação", expectedQuestionsFile),
+        ("perguntas previstas: lista antiga, cheia e pela metade", expectedQuestionsList),
+        ("roteiro entra na base sem as indicações de palco", scriptInBase),
         ("câmera: faixa escondida no topo do prompter", cameraArea),
         ("normalização remove acentos, pontuação e caixa", normalization),
         ("tokenização ignora colchetes e guarda posições", tokenization),
@@ -446,6 +449,57 @@ enum CoreCases {
         try check(kb.hasPrefix("### Fonte: prevista") && kb.hasSuffix("DOCS"), "previstas antes dos documentos")
         let decoded = try JSONDecoder().decode(MeetingPrep.self, from: JSONEncoder().encode(prep))
         try checkEqual(decoded, prep)
+    }
+
+    static func expectedQuestionsFile() throws {
+        let items: [MeetingPrep.ExpectedQA] = [
+            .init(question: "Qual é o prazo?", answer: "Três meses.\n\nFonte: não é rótulo aqui.\n## nem isto\nFim.",
+                  source: "proposta, p. 4", keywords: "data, entrega"),
+            .init(question: "Quanto custa?", answer: "R$ 12")]
+        let parsed = ExpectedQuestions.parse("# Minha lista\n\n" + ExpectedQuestions.markdown(items))
+        try checkEqual(parsed.count, 2)
+        try checkEqual(parsed[0].answer, "Três meses.\n\nFonte: não é rótulo aqui.\n### nem isto\nFim.")
+        try checkEqual(parsed[0].source, "proposta, p. 4")
+        try checkEqual(parsed[0].keywords, "data, entrega")
+        try checkEqual(parsed[1], items[1])
+
+        let file = "## Quanto custa\r\nR$ 15\r\n\r\n## Quem paga?\r\nO cliente.\r\nfonte: contrato\r\n"
+            + "## Sem resposta?\r\n\r\n## quem PAGA\r\nRepetida\r\n## Qual é o prazo?\r\nUm ano."
+        var plan = ExpectedQuestions.plan(importing: ExpectedQuestions.parse(file), into: items)
+        try checkEqual(plan.added.map(\.question), ["Quem paga?"])
+        try checkEqual(plan.added[0].source, "contrato")
+        try checkEqual(plan.updated.map(\.answer), ["R$ 15", "Um ano."])
+        try checkEqual(plan.updated[1].source, "proposta, p. 4") // o arquivo sem fonte não apaga a da lista
+        try checkEqual(plan.invalid, 2)
+        plan = ExpectedQuestions.plan(importing: [items[1]], into: items)
+        try check(!plan.hasChanges && plan.unchanged == 1 && plan.ignored == 1, "arquivo igual não muda nada")
+        try check(ExpectedQuestions.parse("texto sem perguntas").isEmpty, "arquivo sem ##")
+    }
+
+    static func expectedQuestionsList() throws {
+        // Arquivo salvo por uma versão sem fonte nem palavras-chave.
+        let old = #"{"notes":[],"expectedQA":[{"question":"A?","answer":"a"},{"question":"B?","answer":"b"}]}"#
+        var prep = try JSONDecoder().decode(MeetingPrep.self, from: Data(old.utf8))
+        prep.expectedQA[0].source = "cap. 2"
+        prep.add(qa: .init(question: "a", answer: "novo")) // pelo MCP: atualiza no lugar
+        try checkEqual(prep.expectedQA.map(\.answer), ["novo", "b"])
+        try checkEqual(prep.expectedQA[0].source, "cap. 2")
+        try check(prep.knowledgeText.contains("R: novo\nFonte da resposta: cap. 2"), "fonte na base")
+        prep.expectedQA.append(.init(question: "Pela metade?", answer: " "))
+        try check(!prep.knowledgeText.contains("Pela metade"), "sem resposta não entra na base")
+        while prep.expectedQA.count < ControlTools.maxQA { prep.add(qa: .init(question: "q\(prep.expectedQA.count)", answer: "x")) }
+        try check(!prep.add(qa: .init(question: "mais uma", answer: "x")), "lista cheia recusa")
+        try checkEqual(prep.expectedQA[1].answer, "b")
+    }
+
+    static func scriptInBase() throws {
+        let long = "[oculto: " + String(repeating: "limitação importante ", count: 8) + "]"
+        let script = "[Slide 1]\nBom dia. [pausa]\n[aponte a tabela]\n\nO valor é 12,5 quilos.\n[Slide 2]\n\(long)\n"
+        try checkEqual(ClaudeProtocol.scriptForBase(script), "[Slide 1]\nBom dia.\nO valor é 12,5 quilos.\n[Slide 2]\n\(long)")
+        let base = ClaudeProtocol.knowledge(documents: "DOCS", pastedContext: "", conversation: "", prep: "PREVISTAS", script: script)
+        let order = ["PREVISTAS", "### Fonte: roteiro", "DOCS"].compactMap { base.range(of: $0)?.lowerBound }
+        try check(order.count == 3 && order == order.sorted(), "previstas, roteiro e documentos, nesta ordem")
+        try check(ClaudeProtocol.knowledge(documents: "D", pastedContext: "", conversation: "", script: " \n") == "D", "sem roteiro")
     }
 
     static func slideMarkers() throws {

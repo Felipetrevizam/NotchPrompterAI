@@ -20,6 +20,13 @@ extension PrompterViewModel {
             .sink { [weak self] _ in self?.rebuildAligner() }
             .store(in: &cancellablesForFollowing)
 
+        // As respostas usam o roteiro como fonte e como amostra do jeito de falar.
+        $text
+            .removeDuplicates()
+            .debounce(for: .seconds(1), scheduler: RunLoop.main)
+            .sink { [weak self] text in self?.meeting.scriptText = text }
+            .store(in: &cancellablesForFollowing)
+
         $followSpeech
             .removeDuplicates()
             .dropFirst()

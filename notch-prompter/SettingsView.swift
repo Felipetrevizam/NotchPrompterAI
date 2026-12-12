@@ -8,6 +8,7 @@ enum SettingsTab: CaseIterable, Identifiable {
     case behavior
     case voice
     case meeting
+    case expected
     case shortcuts
 
     var id: Self { self }
@@ -20,6 +21,7 @@ enum SettingsTab: CaseIterable, Identifiable {
             case .behavior: return "Behavior"
             case .voice: return "Voice"
             case .meeting: return "Reunião"
+            case .expected: return "Perguntas previstas"
             case .shortcuts: return "Shortcuts"
             }
         }
@@ -32,6 +34,7 @@ enum SettingsTab: CaseIterable, Identifiable {
         case .behavior: return "gearshape"
         case .voice: return "microphone"
         case .meeting: return "person.2.wave.2"
+        case .expected: return "text.bubble"
         case .shortcuts: return "keyboard"
         }
     }
@@ -140,6 +143,8 @@ struct SettingsView: View {
                     VoiceTabView(viewModel: viewModel)
                 case .meeting:
                     MeetingTabView(meeting: viewModel.meeting, recorder: viewModel.questionRecorder)
+                case .expected:
+                    ExpectedQuestionsTabView(meeting: viewModel.meeting)
                 case .layout:
                     LayoutTabView(viewModel: viewModel)
                 case .shortcuts:
