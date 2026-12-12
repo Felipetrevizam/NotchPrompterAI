@@ -133,7 +133,6 @@ final class LiveTranscriber {
         guard replay else { return }
         lock.lock()
         for buffer in pcmHistory { request?.append(buffer) }
-        for sample in sampleHistory { request?.appendAudioSampleBuffer(sample) }
         lock.unlock()
         onDiagnostic?("áudio guardado reenviado")
     }
@@ -144,17 +143,80 @@ final class LiveTranscriber {
     var keepsHistory = false {
         didSet { clearHistory() }
     }
-    private let historySeconds: Double = 30
+    private let historySeconds: Double = 120
+    private var historyTruncated = false
     private var pcmHistory: [AVAudioPCMBuffer] = []
-    private var sampleHistory: [CMSampleBuffer] = []
     private var historyDuration: Double = 0
 
     func clearHistory() {
         lock.lock()
         pcmHistory = []
-        sampleHistory = []
         historyDuration = 0
+        historyTruncated = false
         lock.unlock()
+    }
+
+    /// Lê de novo, de uma vez, todo o áudio guardado. Ao vivo, o reconhecedor às vezes solta a frase
+    /// sem as últimas palavras, mesmo com o som completo. No macOS 26 usa o transcritor novo, bem mais
+    /// preciso, se o idioma já estiver instalado; nada vai para o disco nem para a rede.
+    /// Devolve nil se não der certo a tempo. Main thread.
+    func transcribeHistory(timeout: TimeInterval, completion: @escaping (String?) -> Void) {
+        lock.lock()
+        let buffers = historyTruncated ? [] : pcmHistory
+        lock.unlock()
+        guard #available(macOS 26, *), let recognizer, !buffers.isEmpty else { return completion(nil) }
+        let locale = recognizer.locale
+        var done = false
+        let finish: (String?) -> Void = { text in
+            guard !done else { return }
+            done = true
+            completion(text)
+        }
+        let work = Task.detached {
+            let text = try? await Self.accurateText(of: buffers, locale: locale)
+            DispatchQueue.main.async { finish(text?.isEmpty == false ? text : nil) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
+            work.cancel()
+            finish(nil)
+        }
+    }
+
+    @available(macOS 26, *)
+    private static func accurateText(of buffers: [AVAudioPCMBuffer], locale: Locale) async throws -> String? {
+        guard SpeechTranscriber.isAvailable, let source = buffers.first?.format else { return nil }
+        // Só com o modelo já instalado: no meio da reunião não é hora de baixar nada.
+        let id = locale.identifier(.bcp47)
+        guard let installed = await SpeechTranscriber.installedLocales.first(where: { $0.identifier(.bcp47) == id }) else { return nil }
+        let module = SpeechTranscriber(locale: installed, preset: .transcription)
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]),
+              let converter = AVAudioConverter(from: source, to: format) else { return nil }
+
+        // O microfone pode trocar no meio: só junta os trechos no mesmo formato.
+        let parts = buffers.filter { $0.format == source }
+        guard parts.count == buffers.count else { return nil }
+        let frames = parts.reduce(0.0) { $0 + Double($1.frameLength) }
+        let capacity = AVAudioFrameCount(frames * format.sampleRate / source.sampleRate) + 4096
+        guard let whole = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
+        var next = 0
+        var problem: NSError?
+        converter.convert(to: whole, error: &problem) { _, status in
+            guard next < parts.count else { status.pointee = .endOfStream; return nil }
+            status.pointee = .haveData
+            next += 1
+            return parts[next - 1]
+        }
+        if let problem { throw problem }
+
+        let analyzer = SpeechAnalyzer(modules: [module])
+        async let collected = module.results.reduce(into: "") { $0 += String($1.text.characters) }
+        let input = AsyncStream<AnalyzerInput> { $0.yield(AnalyzerInput(buffer: whole)); $0.finish() }
+        if let end = try await analyzer.analyzeSequence(input) {
+            try await analyzer.finalizeAndFinish(through: end)
+        } else {
+            await analyzer.cancelAndFinishNow()
+        }
+        return try await collected.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Cópia do buffer (o do microfone é reaproveitado pelo AVAudioEngine).
@@ -177,9 +239,7 @@ final class LiveTranscriber {
             if let first = pcmHistory.first {
                 historyDuration -= Double(first.frameLength) / first.format.sampleRate
                 pcmHistory.removeFirst()
-            } else if let first = sampleHistory.first {
-                historyDuration -= CMSampleBufferGetDuration(first).seconds
-                sampleHistory.removeFirst()
+                historyTruncated = true
             } else {
                 historyDuration = 0
             }
@@ -210,16 +270,29 @@ final class LiveTranscriber {
         lock.unlock()
     }
 
+    /// Áudio do sistema. Copia sempre: o ScreenCaptureKit tem poucos buffers e para de entregar som
+    /// (depois de ~5 s) se alguém segurar os originais.
     func append(_ sampleBuffer: CMSampleBuffer) {
+        guard let copy = Self.copy(sampleBuffer) else { return }
         lock.lock()
         if keepsHistory {
-            sampleHistory.append(sampleBuffer)
-            let d = CMSampleBufferGetDuration(sampleBuffer).seconds
-            remember(duration: d.isFinite ? d : 0.02)
+            pcmHistory.append(copy)
+            remember(duration: Double(copy.frameLength) / copy.format.sampleRate)
         }
         appendedBuffers += 1
-        request?.appendAudioSampleBuffer(sampleBuffer)
+        request?.append(copy)
         lock.unlock()
+    }
+
+    private static func copy(_ sample: CMSampleBuffer) -> AVAudioPCMBuffer? {
+        guard let description = CMSampleBufferGetFormatDescription(sample) else { return nil }
+        let frames = CMSampleBufferGetNumSamples(sample)
+        guard frames > 0, let out = AVAudioPCMBuffer(pcmFormat: AVAudioFormat(cmAudioFormatDescription: description),
+                                                     frameCapacity: AVAudioFrameCount(frames)) else { return nil }
+        out.frameLength = AVAudioFrameCount(frames)
+        let status = CMSampleBufferCopyPCMDataIntoAudioBufferList(sample, at: 0, frameCount: Int32(frames),
+                                                                  into: out.mutableAudioBufferList)
+        return status == noErr ? out : nil
     }
 
     // MARK: Tarefas
@@ -249,7 +322,10 @@ final class LiveTranscriber {
                 guard let self, self.generation == myGeneration else { return }
                 self.recognitionCallbacks += 1
                 if let error {
-                    if self.finishing != nil { return self.completeFinishing(self.lastPartial) }
+                    if self.finishing != nil {
+                        self.onDiagnostic?("fechou com erro \((error as NSError).domain) \((error as NSError).code)")
+                        return self.completeFinishing(self.lastPartial)
+                    }
                     self.handle(error: error as NSError)
                     return
                 }

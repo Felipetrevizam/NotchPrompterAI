@@ -20,6 +20,13 @@ enum ScrollSelfTest {
             }
             return
         }
+        if args.contains("--self-test-system-audio") {
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                await runSystemAudio(vm)
+            }
+            return
+        }
         if args.contains("--self-test-capture-follow") {
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -394,7 +401,7 @@ enum ScrollSelfTest {
             for _ in 0..<60 where recorder.isActive { await settle(0.25) }
         }
         await settle(0.3)
-        note("\(tag): trechos " + recorder.events.suffix(14).joined(separator: " | ")
+        note("\(tag): trechos " + recorder.events.suffix(6).joined(separator: " | ")
              + " · buffers \(recorder.transcriber.appendedBuffers), respostas \(recorder.transcriber.recognitionCallbacks)")
         note("\(tag): parou por \(recorder.lastStopReason); fase \(recorder.phase); texto \"\(recorder.transcript)\"")
         check(recorder.lastStopReason == (clickStop ? "clique" : "silêncio"), "\(tag): parou por \(clickStop ? "clique" : "silêncio")")
@@ -696,6 +703,114 @@ enum ScrollSelfTest {
         meeting.clearHistory()
         note(failures == 0 ? "TUDO OK" : "\(failures) FALHA(S)")
         try? log.joined(separator: "\n").write(to: dir.appendingPathComponent("relatorio-camera.txt"), atomically: true, encoding: .utf8)
+        if args.contains("--quit-after-test") { NSApp.terminate(nil) }
+    }
+
+    // MARK: Áudio do computador
+
+    private static func shell(_ path: String, _ arguments: [String]) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = arguments
+        try? p.run()
+        p.waitUntilExit()
+    }
+
+    /// Grava enquanto este próprio app toca uma fala nas caixas de som. O microfone ouve esse som na
+    /// sala; a captura do computador exclui o som deste app. Devolve o que foi transcrito.
+    private static func recordOwnSound(_ vm: PrompterViewModel, file: URL, tag: String) async -> String {
+        let recorder = vm.questionRecorder
+        vm.questionButtonTapped()
+        for _ in 0..<20 where recorder.phase != .recording { await settle(0.25) }
+        check(recorder.phase == .recording, "\(tag): gravando")
+        note("\(tag): microfone do app ligado: \(vm.micSource.isRunning)")
+        if recorder.source == .meetingAudio { check(!vm.micSource.isRunning, "\(tag): microfone desligado") }
+        let sound = NSSound(contentsOf: file, byReference: true)
+        var before: Float = 0
+        for _ in 0..<10 { await settle(0.2); before = max(before, recorder.level) }
+        // Alto-falantes do MacBook, mesmo com fone: o microfone precisa ouvir o som na sala.
+        sound?.playbackDeviceIdentifier = "BuiltInSpeakerDevice"
+        note("\(tag): tocando \(sound?.play() == true), \(sound?.duration ?? 0) s")
+        var maxLevel: Float = 0
+        for _ in 0..<20 { await settle(0.2); maxLevel = max(maxLevel, recorder.level) }
+        sound?.stop()
+        // Para e usa a leitura final, como num clique.
+        recorder.stop()
+        for _ in 0..<40 where recorder.isActive { await settle(0.2) }
+        // `transcript`, e não `draft`: o campo da barra ganha o foco e aceita o que for digitado.
+        let heard = recorder.lastStopReason == "vazia" ? "" : recorder.transcript
+        note(String(format: "%@: nível antes %.2f, tocando %.2f; ouvido \"%@\"", tag, before, maxLevel, heard))
+        note("\(tag): " + recorder.events.suffix(6).joined(separator: " | "))
+        recorder.cancel()
+        await settle(0.5)
+        return heard
+    }
+
+    /// `--self-test-system-audio`: com a fonte "Áudio do computador", o som de outro app entra (até
+    /// com o Mac sem som), o microfone e o som deste app não entram, e a resposta chega ao prompter.
+    static func runSystemAudio(_ vm: PrompterViewModel) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let recorder = vm.questionRecorder
+        note("fonte ao abrir: \(recorder.source.label)")
+        check(CGPreflightScreenCaptureAccess(), "permissão de Gravação de Tela e Áudio do Sistema")
+        vm.followSpeech = false
+        recorder.autoStop = true
+        recorder.sendWithoutConfirm = false
+        recorder.source = .meetingAudio
+        check(vm.questionButtonHelp.contains("áudio do computador"), "dica do botão: \(vm.questionButtonHelp)")
+
+        for _ in 0..<120 where vm.meeting.isLoadingKnowledge { await settle(0.5) }
+        note("base: \(vm.meeting.knowledgeSummary.prefix(60))")
+
+        // 1) Outro app falando.
+        let questions = ["Quantos sensores de vibração foram usados?",
+                         "Por que você escolheu o acelerômetro de baixo custo, e quais foram as principais limitações que encontrou nos ensaios de fresamento?",
+                         "Gostaria de entender melhor a sua metodologia. Como você garantiu que os dois sensores medissem a mesma vibração durante a usinagem?"]
+        for (i, question) in questions.enumerated() {
+            _ = await recordSpoken(vm, question, tag: "s\(i + 1)", clickStop: false, expectLive: false)
+            let heard = Set(TextNormalizer.words(recorder.draft)), said = TextNormalizer.words(question)
+            let hits = said.filter { heard.contains($0) }.count
+            check(hits * 10 >= said.count * 7, "s\(i + 1): \(hits) de \(said.count) palavras: \"\(recorder.draft)\"")
+            // A voz sintética às vezes troca letras no fim ("freamento"); o começo da palavra basta.
+            check(said.last.map { last in heard.contains { $0.hasPrefix(last.prefix(3)) } } == true, "s\(i + 1): a última palavra entrou")
+            recorder.cancel(); await settle(0.5)
+        }
+
+        // 2) Mac sem som (como com fone): o microfone não tem o que ouvir, e a captura continua.
+        shell("/usr/bin/osascript", ["-e", "set volume output muted true"])
+        _ = await recordSpoken(vm, questions[0], tag: "s4-mudo", clickStop: false, expectLive: false)
+        shell("/usr/bin/osascript", ["-e", "set volume output muted false"])
+        check(recorder.draft.lowercased().contains("vibra"), "s4: com o Mac sem som, ouviu \"\(recorder.draft)\"")
+        recorder.cancel(); await settle(0.5)
+
+        // 3) O mesmo som na sala: pelo microfone entra; pelo áudio do computador, não.
+        let file = dir.appendingPathComponent("fala.aiff")
+        shell("/usr/bin/say", ["-v", "Luciana", "-o", file.path, questions[0]])
+        recorder.source = .microphone
+        let byMic = await recordOwnSound(vm, file: file, tag: "controle-microfone")
+        check(!byMic.isEmpty, "controle: o microfone ouve esse som na sala")
+        recorder.source = .meetingAudio
+        let bySystem = await recordOwnSound(vm, file: file, tag: "so-microfone")
+        check(bySystem.isEmpty, "com Áudio do computador, o som que só o microfone ouve não entra")
+
+        // 4) De ponta a ponta, com a base configurada.
+        recorder.sendWithoutConfirm = true
+        _ = await recordSpoken(vm, "Qual é o objetivo principal da sua dissertação?", tag: "s5", clickStop: false)
+        let answer = await waitAnswer(vm, "s5")
+        check(answer?.warning == nil && answer?.text.isEmpty == false && vm.answerMode, "s5: resposta no prompter")
+        snapshot(prompterWindow, "s5-prompter-resposta")
+        // Com outra resposta na lista, o cabeçalho da gravação precisa caber.
+        vm.meeting.insertAnswerForTest(question: "Outra", text: "Outra")
+        recorder.setStateForTest(.recording); await settle(0.5)
+        snapshot(prompterWindow, "s6-prompter-ouvindo")
+        recorder.setStateForTest(.problem(.screenRecordingDenied)); await settle(0.5)
+        check(vm.questionButtonState == .problem && recorder.issue?.settingsURL != nil, "sem permissão: \(vm.questionButtonHelp)")
+        snapshot(sidePanelWindow, "s7-painel-sem-permissao")
+        recorder.clearProblem()
+        vm.showScript()
+
+        note(failures == 0 ? "TUDO OK" : "\(failures) FALHA(S)")
+        try? log.joined(separator: "\n").write(to: dir.appendingPathComponent("relatorio-audio-computador.txt"), atomically: true, encoding: .utf8)
         if args.contains("--quit-after-test") { NSApp.terminate(nil) }
     }
 }
