@@ -11,6 +11,11 @@ final class SidePanelWindow {
     private let prompterFrame: () -> NSRect
     private var cancellables: Set<AnyCancellable> = []
     private static let originKey = "SidePanelOrigin"
+    /// Altura do painel quando a posição foi gravada: se o painel muda de altura numa versão nova,
+    /// o topo fica onde estava (a origem do macOS é o canto de baixo).
+    private static let heightKey = "SidePanelHeight"
+    /// Altura das versões que ainda não gravavam a altura (4 linhas de botões).
+    private static let legacyHeight: CGFloat = 183
     /// Evita gravar a posição quando é o próprio app que move o painel.
     private var placing = false
 
@@ -40,6 +45,7 @@ final class SidePanelWindow {
             .sink { [weak self] _ in
                 guard let self, !self.placing else { return }
                 UserDefaults.standard.set(NSStringFromPoint(self.panel.frame.origin), forKey: Self.originKey)
+                UserDefaults.standard.set(Double(self.panel.frame.height), forKey: Self.heightKey)
             }
             .store(in: &cancellables)
 
@@ -85,9 +91,19 @@ final class SidePanelWindow {
 
     private func restorePosition() {
         if let saved = UserDefaults.standard.string(forKey: Self.originKey) {
-            let origin = NSPointFromString(saved)
-            let frame = NSRect(origin: origin, size: panel.frame.size)
-            if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) {
+            var origin = NSPointFromString(saved)
+            let size = panel.frame.size
+            let savedHeight = UserDefaults.standard.object(forKey: Self.heightKey) as? Double
+            origin.y += (savedHeight.map { CGFloat($0) } ?? Self.legacyHeight) - size.height
+            let frame = NSRect(origin: origin, size: size)
+            func overlap(_ screen: NSScreen) -> CGFloat {
+                let common = screen.frame.intersection(frame)
+                return common.width * common.height
+            }
+            if let screen = NSScreen.screens.max(by: { overlap($0) < overlap($1) }), overlap(screen) > 0 {
+                // Inteiro dentro da tela, para nada ficar cortado.
+                origin.x = min(max(origin.x, screen.frame.minX), screen.frame.maxX - size.width)
+                origin.y = min(max(origin.y, screen.frame.minY), screen.frame.maxY - size.height)
                 placing = true
                 panel.setFrameOrigin(origin)
                 placing = false
@@ -99,6 +115,7 @@ final class SidePanelWindow {
 
     func resetPosition() {
         UserDefaults.standard.removeObject(forKey: Self.originKey)
+        UserDefaults.standard.removeObject(forKey: Self.heightKey)
         placeBesidePrompter()
     }
 
@@ -127,7 +144,7 @@ private final class NonKeyPanel: NSPanel {
 
 // MARK: - Conteúdo
 
-/// Os seis comandos de navegação (2 colunas × 3 linhas), o microfone que grava a pergunta e o
+/// Os quatro comandos de linha (subir/descer 1 e 5), o microfone que grava a pergunta e o
 /// balão que alterna roteiro ⇄ respostas, sem texto. O painel se arrasta
 /// pelo fundo (as bordas e os vãos entre os botões); duplo clique no fundo devolve para o lado do
 /// prompter. Trocar de lado e ocultar ficam nas Ajustes, no menu e na barra de ferramentas.
@@ -149,10 +166,6 @@ struct SidePanelView: View {
             GridRow {
                 PanelButton("chevron.up.2", "Subir 5 linhas (⇧↑)", repeats: true) { viewModel.moveLines(-5) }
                 PanelButton("chevron.down.2", "Descer 5 linhas (⇧↓)", repeats: true) { viewModel.moveLines(5) }
-            }
-            GridRow {
-                PanelButton("arrow.up.to.line", "Ir ao início do roteiro (⌘↑)") { viewModel.goToTop() }
-                PanelButton("arrow.down.to.line", "Ir ao fim do roteiro (⌘↓)") { viewModel.goToEnd() }
             }
             GridRow {
                 QuestionButton(viewModel: viewModel, recorder: viewModel.questionRecorder,
