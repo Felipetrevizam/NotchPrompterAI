@@ -5,6 +5,7 @@ import AVFoundation
 import Accelerate
 import SwiftUI
 import HotKey
+import PrompterCore
 
 final class PrompterViewModel: ObservableObject {
 
@@ -35,7 +36,13 @@ final class PrompterViewModel: ObservableObject {
     Let’s continue pushing boundaries and striving for excellence.
     """
     @Published var isPlaying: Bool = false
-    @Published var offset: CGFloat = 0
+    /// Posição da rolagem. Fica num objeto à parte porque muda a cada quadro: assim só o texto
+    /// do prompter é redesenhado, e não as Ajustes, a barra, o painel e o menu (que observam o view model).
+    let scrollPosition = ScrollPosition()
+    var offset: CGFloat {
+        get { scrollPosition.offset }
+        set { scrollPosition.offset = newValue }
+    }
     @Published var speed: Double = 12.0
     @Published var fontSize: Double = 10.0
     @Published var lineHeight: Double = 8.0
@@ -60,6 +67,94 @@ final class PrompterViewModel: ObservableObject {
     @Published var enableGlobalKeyboardShortcuts: Bool = false
     @Published var speedIncrement: Double = 2.0
     @Published var manualScrollAmount: Double = 50.0
+    @Published var opacity: Double = 1.0
+    /// Mostrar os comentários entre colchetes ([Slide N], [pausa], [notas]). Desligado: só o texto a ler.
+    @Published var showAnnotations: Bool = UserDefaults.standard.object(forKey: "PrompterShowAnnotations") as? Bool ?? true
+    /// Sensibilidade da roda do mouse/trackpad (1 = uma linha por clique da roda).
+    @Published var scrollSensitivity: Double = {
+        let v = UserDefaults.standard.double(forKey: "PrompterScrollSensitivity")
+        return v == 0 ? 1.0 : v
+    }()
+    /// Painel lateral de navegação, ao lado do prompter.
+    @Published var showSidePanel: Bool = UserDefaults.standard.object(forKey: "PrompterShowSidePanel") as? Bool ?? true
+    @Published var sidePanelOnLeft: Bool = UserDefaults.standard.bool(forKey: "PrompterSidePanelOnLeft")
+
+    // MARK: Rolagem e diagramação (PrompterNavigation.swift)
+    let scriptLayout = ScriptLayout()
+    /// Diagramação das respostas do Claude (modo Respostas, AnswerMode.swift).
+    let answerLayout = ScriptLayout()
+    /// Altura do topo do prompter que não aparece (câmera do MacBook e a borda acima da tela),
+    /// medida pela janela na tela atual (PrompterWindow). Fonte única do espaço do topo.
+    @Published var cameraHiddenHeight: CGFloat = 4
+    /// Largura da câmera na tela do prompter (0 sem câmera), para o status.
+    @Published var cameraWidth: CGFloat = 0
+    /// O prompter mostra as respostas do Claude no lugar do roteiro.
+    @Published var answerMode = false
+    /// Resposta mostrada (0 = a mais recente).
+    @Published var answerIndex = 0
+    /// Posição do roteiro guardada ao abrir as respostas.
+    var savedScriptOffset: CGFloat?
+    var lastSeenAnswerID: UUID?
+    var viewportWidth: CGFloat = 0
+    var viewportHeight: CGFloat = 0
+    /// Fim da animação de rolagem em curso.
+    var scrollTarget: CGFloat?
+    /// Offset a aplicar no próximo quadro (depois de uma nova diagramação).
+    var pendingOffset: CGFloat?
+    /// Até quando o "Seguir minha fala" espera, depois de uma rolagem manual.
+    var followHoldUntil: CFTimeInterval?
+    var paragraphCache: (script: String, starts: [Int])?
+    /// Roteiro com que o alinhador foi montado.
+    var alignerScript = ""
+    private var lastFrame: CFTimeInterval?
+
+    // MARK: Seguir a fala
+    /// Nome da reunião/apresentação do roteiro atual (definido pelo MCP ou pela importação).
+    @Published var scriptTitle: String = UserDefaults.standard.string(forKey: "PrompterScriptTitle") ?? ""
+    /// Barra de ferramentas flutuante abaixo do prompter.
+    @Published var showToolbar: Bool = UserDefaults.standard.object(forKey: "PrompterShowToolbar") as? Bool ?? true
+    /// Nível do microfone (0…1) enquanto "Seguir minha fala" está ligado.
+    @Published var micLevel: Float = 0
+    /// Sincronizar com o slide aberto no PowerPoint/Keynote.
+    @Published var slideSyncEnabled: Bool = UserDefaults.standard.object(forKey: "PrompterSlideSync") as? Bool ?? false
+    /// Última leitura ("PowerPoint · slide 4/12").
+    @Published var slideReading: SlideSync.Reading?
+    /// Aviso da sincronização (permissão, contagem diferente, nenhuma apresentação aberta).
+    @Published var slideSyncWarning: String = ""
+    let slideSync = SlideSyncController()
+    private var saveScheduled = false
+    @Published var importStatus: String = ""
+    @Published var isImporting = false
+    @Published var followSpeech: Bool = false
+    @Published var speechLocale: String = "pt-BR"
+    /// Quantos caracteres do roteiro já foram lidos (para esmaecer e posicionar).
+    @Published var readCharacterCount: Int = 0
+    @Published var followStatus: String = ""
+    /// Problema que impede seguir a fala (mostrado com botão para os Ajustes).
+    @Published var followIssue: TranscriberIssue?
+    /// Últimas palavras reconhecidas do microfone.
+    @Published var lastHeard: String = ""
+    /// Palavras ouvidas desde o último avanço do cursor (para avisar quando nada bate).
+    @Published var wordsSinceAdvance: Int = 0
+    var aligner = SpeechAligner(script: "")
+    var carryWords: [String] = []
+    let micTranscriber = LiveTranscriber()
+    let micSource = MicrophoneSource()
+    /// Gravar a pergunta da banca/reunião (QuestionCapture.swift).
+    let questionRecorder = QuestionRecorder()
+    /// "Seguir minha fala" foi pausado para gravar a pergunta e volta depois.
+    var followPausedForQuestion = false
+    /// A gravação da pergunta abriu o modo Respostas (volta ao roteiro se nada for ouvido).
+    var answerModeOpenedForQuestion = false
+
+    // MARK: Reunião
+    let meeting = MeetingAssistant()
+
+    /// Altura do conteúdo do prompter (margem de cima + texto + margem de baixo), da diagramação.
+    var contentHeight: CGFloat = 0
+    /// Momento da última detecção de voz (ativação por voz).
+    private var lastVoiceDetected: CFTimeInterval = 0
+    private let voiceHoldSeconds: CFTimeInterval = 0.6
 
     var backScrollAmount: Double = 20.0 // pixels to scroll back
 
@@ -67,6 +162,14 @@ final class PrompterViewModel: ObservableObject {
     private var timerCancellable: AnyCancellable?
     private var lastTick: CFTimeInterval?
     private var cancellables: Set<AnyCancellable> = []
+    var cancellablesForFollowing: Set<AnyCancellable> = []
+
+    /// ⌃⌥Q: começa/termina a gravação da pergunta, mesmo com o PowerPoint ou a reunião em foco.
+    private func registerQuestionHotKey() {
+        guard !ProcessInfo.processInfo.arguments.contains("--no-question-hotkey") else { return }
+        questionHotKey = HotKey(key: .q, modifiers: [.control, .option])
+        questionHotKey?.keyDownHandler = { [weak self] in self?.questionButtonTapped() }
+    }
 
     // MARK: Global keyboard shortcuts
     private var playPauseHotKey: HotKey?
@@ -75,6 +178,9 @@ final class PrompterViewModel: ObservableObject {
     private var decreaseSpeedHotKey: HotKey?
     private var scrollUpHotKey: HotKey?
     private var scrollDownHotKey: HotKey?
+    /// ⌃⌥Q (gravar a pergunta) fica sempre ligado: é o comando principal na hora das perguntas.
+    private var questionHotKey: HotKey?
+    private var extraHotKeys: [HotKey] = []
 
     var audioMonitor: AudioMonitor?
     @Published var showMicrophoneAlert: Bool = false
@@ -96,6 +202,7 @@ final class PrompterViewModel: ObservableObject {
         static let fontDesign = "FontDesign"
         static let selectedScreenIndex = "SelectedScreenIndex"
         static let opacity = "PrompterOpacity"
+        static let speechLocale = "SpeechLocale"
         static let enableTopFade = "EnableTopFade"
         static let enableBottomFade = "EnableBottomFade"
         static let topFadeHeight = "TopFadeHeight"
@@ -115,7 +222,10 @@ final class PrompterViewModel: ObservableObject {
     init() {
         loadSettings()
         observeSettingsChanges()
-//        setupKeyboardShortcuts()
+        timerCancellable = CADisplayLinkPublisher()
+            .sink { [weak self] timestamp in
+                self?.tick(current: timestamp)
+            }
         $voiceActivation
             .removeDuplicates()
             .sink { [weak self] enabled in
@@ -127,6 +237,43 @@ final class PrompterViewModel: ObservableObject {
                 }
             }
             .store(in: &cancellables)
+
+        setUpSpeechFollowing()
+        setUpAnswerMode()
+        // A faixa da câmera mudou (outra tela, outra altura): rediagrama com o novo espaço do topo.
+        $cameraHiddenHeight.removeDuplicates().dropFirst()
+            .sink { [weak self] _ in
+                DispatchQueue.main.async {
+                    self?.scriptLayout.invalidateGeometry()
+                    self?.answerLayout.invalidateGeometry()
+                }
+            }
+            .store(in: &cancellables)
+        setUpQuestionCapture()
+        registerQuestionHotKey()
+
+        $scriptTitle.dropFirst().sink { UserDefaults.standard.set($0, forKey: "PrompterScriptTitle") }.store(in: &cancellables)
+        // Roteiro novo: a próxima leitura do slide salta de novo, mesmo sem o slide mudar.
+        $text.removeDuplicates().dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.slideReading = nil }
+        }.store(in: &cancellables)
+        $slideSyncEnabled.removeDuplicates().sink { [weak self] enabled in
+            UserDefaults.standard.set(enabled, forKey: "PrompterSlideSync")
+            DispatchQueue.main.async { self?.updateSlideSync() }
+        }.store(in: &cancellables)
+        $showToolbar.dropFirst().sink { UserDefaults.standard.set($0, forKey: "PrompterShowToolbar") }.store(in: &cancellables)
+        $showAnnotations.dropFirst().sink { UserDefaults.standard.set($0, forKey: "PrompterShowAnnotations") }.store(in: &cancellables)
+        $scrollSensitivity.dropFirst().sink { UserDefaults.standard.set($0, forKey: "PrompterScrollSensitivity") }.store(in: &cancellables)
+        $showSidePanel.dropFirst().sink { UserDefaults.standard.set($0, forKey: "PrompterShowSidePanel") }.store(in: &cancellables)
+        $sidePanelOnLeft.dropFirst().sink { UserDefaults.standard.set($0, forKey: "PrompterSidePanelOnLeft") }.store(in: &cancellables)
+        // Roteiro novo: volta ao começo.
+        $text.removeDuplicates().dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.scrollTarget = nil
+                self?.pendingOffset = nil
+                self?.offset = 0
+            }
+        }.store(in: &cancellables)
 
         $enableGlobalKeyboardShortcuts
             .removeDuplicates()
@@ -170,23 +317,24 @@ final class PrompterViewModel: ObservableObject {
     }
 
 
+    private var audioLevelCancellable: AnyCancellable?
+
     func monitorAudio(){
         if(audioMonitor == nil){
             audioMonitor = AudioMonitor()
         }
 
-        audioMonitor!.$rmsLevel
+        audioLevelCancellable = audioMonitor!.$rmsLevel
             .receive(on: DispatchQueue.main)
             .sink { [weak self] rmsLevel in
                 guard let self = self else { return }
                 let detected = rmsLevel > self.audioThreshold
 //                print("Audio monitor - activation: \(detected) rms: \(rmsLevel) threshold: \(self.audioThreshold)")
                 if detected {
-                    self.lastTick = nil
+                    self.lastVoiceDetected = CFAbsoluteTimeGetCurrent()
                 }
-
+                self.objectWillChange.send() // atualiza o medidor de nível na aba Voice
             }
-            .store(in: &cancellables)
 
         audioMonitor!.startMonitoring()
     }
@@ -195,31 +343,38 @@ final class PrompterViewModel: ObservableObject {
     // MARK: Play/Pause
     func play() {
         lastTick = nil
-        offset = 0
         isPlaying = true
     }
 
     func pause() {
         isPlaying = false
-        offset = 0
+        lastTick = nil
+    }
+
+    func togglePlayPause() {
+        isPlaying ? pause() : play()
     }
 
     func reset() {
         isPlaying = false
         lastTick = nil
+        scrollTarget = nil
+        pendingOffset = nil
+        offset = 0
+        resetSpeechPosition()
     }
 
     func scrollBack() {
-        offset = max(127, offset - backScrollAmount)
+        moveLines(-2)
     }
 
     // MARK: Manual Scroll Control
     func scrollUp() {
-        offset = max(127, offset - manualScrollAmount)
+        moveLines(-1)
     }
 
     func scrollDown() {
-        offset += manualScrollAmount
+        moveLines(1)
     }
 
     // MARK: Speed Control
@@ -232,17 +387,66 @@ final class PrompterViewModel: ObservableObject {
     }
 
     private func tick(current: CFTimeInterval) {
-        guard isPlaying else { return }
+        // Seguir a fala controla o offset por conta própria (não rola por tempo).
+        let voiceActive = voiceActivation && (current - lastVoiceDetected) < voiceHoldSeconds
+        let autoScroll = (isPlaying || voiceActive) && !followSpeech
+        // Evita saltos depois de pausas do display link.
+        let dt = lastFrame.map { min(max(current - $0, 0), 0.1) } ?? 0
+        lastFrame = current
+        advanceScroll(dt: dt, autoScroll: autoScroll, now: current)
+    }
 
-        let dt: CFTimeInterval
-        if let last = lastTick {
-            dt = current - last + ((1.0 / 180.0) + current)
-        } else {
-            dt = -1
+    // MARK: Global keyboard shortcuts
+    private func registerGlobalKeyboardShortcuts() {
+        unregisterGlobalKeyboardShortcuts()
+        let modifiers: NSEvent.ModifierFlags = [.control, .option]
+
+        playPauseHotKey = HotKey(key: .p, modifiers: modifiers)
+        playPauseHotKey?.keyDownHandler = { [weak self] in self?.togglePlayPause() }
+
+        showHideHotKey = HotKey(key: .h, modifiers: modifiers)
+        showHideHotKey?.keyDownHandler = { [weak self] in self?.isPrompterVisible.toggle() }
+
+        decreaseSpeedHotKey = HotKey(key: .leftArrow, modifiers: modifiers)
+        decreaseSpeedHotKey?.keyDownHandler = { [weak self] in self?.decreaseSpeed() }
+
+        increaseSpeedHotKey = HotKey(key: .rightArrow, modifiers: modifiers)
+        increaseSpeedHotKey?.keyDownHandler = { [weak self] in self?.increaseSpeed() }
+
+        scrollUpHotKey = HotKey(key: .upArrow, modifiers: modifiers)
+        scrollUpHotKey?.keyDownHandler = { [weak self] in self?.moveLines(-1) }
+
+        scrollDownHotKey = HotKey(key: .downArrow, modifiers: modifiers)
+        scrollDownHotKey?.keyDownHandler = { [weak self] in self?.moveLines(1) }
+
+        // Os mesmos comandos do painel lateral.
+        func add(_ key: Key, _ mods: NSEvent.ModifierFlags, _ action: @escaping (PrompterViewModel) -> Void) {
+            let hotKey = HotKey(key: key, modifiers: mods)
+            hotKey.keyDownHandler = { [weak self] in if let self { action(self) } }
+            extraHotKeys.append(hotKey)
         }
-        lastTick = current
+        add(.upArrow, [.control, .option, .shift]) { $0.moveLines(-5) }
+        add(.downArrow, [.control, .option, .shift]) { $0.moveLines(5) }
+        add(.upArrow, [.control, .option, .command]) { $0.moveParagraph(forward: false) }
+        add(.downArrow, [.control, .option, .command]) { $0.moveParagraph(forward: true) }
+        add(.leftBracket, modifiers) { _ = $0.goToPreviousSlide() }
+        add(.rightBracket, modifiers) { _ = $0.goToNextSlide() }
+        add(.zero, modifiers) { $0.goToTop() }
+        add(.e, modifiers) { $0.goToEnd() }
+        add(.c, modifiers) { $0.showAnnotations.toggle() }
+        add(.r, modifiers) { $0.toggleAnswerMode() }
+        add(.minus, modifiers) { $0.decreaseFont() }
+        add(.equal, modifiers) { $0.increaseFont() }
+    }
 
-        offset += CGFloat(speed) * CGFloat(dt)
+    private func unregisterGlobalKeyboardShortcuts() {
+        playPauseHotKey = nil
+        showHideHotKey = nil
+        increaseSpeedHotKey = nil
+        decreaseSpeedHotKey = nil
+        scrollUpHotKey = nil
+        scrollDownHotKey = nil
+        extraHotKeys = []
     }
 
     // MARK: Settings persistence
@@ -260,7 +464,10 @@ final class PrompterViewModel: ObservableObject {
         $selectedScreenIndex.sink { [weak self] _ in self?.saveSettings() }.store(in: &cancellables)
         $enableTopFade.sink { [weak self] _ in self?.saveSettings() }.store(in: &cancellables)
         $enableBottomFade.sink { [weak self] _ in self?.saveSettings() }.store(in: &cancellables)
+        $topFadeHeight.sink { [weak self] _ in self?.saveSettings() }.store(in: &cancellables)
         $bottomFadeHeight.sink { [weak self] _ in self?.saveSettings() }.store(in: &cancellables)
+        $opacity.sink { [weak self] _ in self?.saveSettings() }.store(in: &cancellables)
+        $speechLocale.sink { [weak self] _ in self?.saveSettings() }.store(in: &cancellables)
         $showHoverControls.sink { [weak self] _ in self?.saveSettings() }.store(in: &cancellables)
         $hideFromScreenRecording.sink { [weak self] _ in self?.saveSettings() }.store(in: &cancellables)
         $prompterTheme.sink { [weak self] _ in self?.saveSettings() }.store(in: &cancellables)
@@ -304,7 +511,7 @@ final class PrompterViewModel: ObservableObject {
         bottomFadeHeight = defaults.double(forKey: Keys.bottomFadeHeight)
         if bottomFadeHeight == 0 { bottomFadeHeight = 40.0 }
         showHoverControls = defaults.object(forKey: Keys.showHoverControls) as? Bool ?? true
-        hideFromScreenRecording = defaults.object(forKey: Keys.hideFromScreenRecording) as? Bool ?? false
+        hideFromScreenRecording = defaults.object(forKey: Keys.hideFromScreenRecording) as? Bool ?? true
 
         if let themeRaw = defaults.string(forKey: Keys.prompterTheme) {
             prompterTheme = PrompterTheme(rawValue: themeRaw) ?? .dark
@@ -325,9 +532,24 @@ final class PrompterViewModel: ObservableObject {
         if speedIncrement == 0 { speedIncrement = 2.0 }
         manualScrollAmount = defaults.double(forKey: Keys.manualScrollAmount)
         if manualScrollAmount == 0 { manualScrollAmount = 50.0 }
+        let savedOpacity = defaults.double(forKey: Keys.opacity)
+        opacity = savedOpacity == 0 ? 1.0 : savedOpacity
+        speechLocale = defaults.string(forKey: Keys.speechLocale) ?? "pt-BR"
     }
 
+    /// Os sinks de @Published rodam antes do valor novo ser gravado na propriedade (willSet):
+    /// salvar na hora gravaria o valor antigo (e a última edição do roteiro se perdia ao fechar).
+    /// Por isso salva no próximo ciclo da main thread, juntando várias mudanças numa gravação.
     private func saveSettings() {
+        guard !saveScheduled else { return }
+        saveScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            self?.saveScheduled = false
+            self?.saveSettingsNow()
+        }
+    }
+
+    private func saveSettingsNow() {
         let defaults = UserDefaults.standard
         defaults.set(text, forKey: Keys.text)
         defaults.set(speed, forKey: Keys.speed)
@@ -353,6 +575,8 @@ final class PrompterViewModel: ObservableObject {
         defaults.set(enableGlobalKeyboardShortcuts, forKey: Keys.enableGlobalKeyboardShortcuts)
         defaults.set(speedIncrement, forKey: Keys.speedIncrement)
         defaults.set(manualScrollAmount, forKey: Keys.manualScrollAmount)
+        defaults.set(opacity, forKey: Keys.opacity)
+        defaults.set(speechLocale, forKey: Keys.speechLocale)
     }
 
     // MARK: Connector for display refresh
@@ -421,6 +645,11 @@ final class PrompterViewModel: ObservableObject {
         }
     }
 }
+/// Posição da rolagem do prompter (ver `PrompterViewModel.offset`).
+final class ScrollPosition: ObservableObject {
+    @Published var offset: CGFloat = 0
+}
+
 // MARK: - Font.Design Extension for UserDefaults
 extension Font.Design: @retroactive RawRepresentable {
     public init?(rawValue: String) {
@@ -524,9 +753,60 @@ enum PrompterHorizontalAlignment: String, CaseIterable {
 
     var icon: String {
         switch self {
-        case .left: return "arrow.left.line"
-        case .center: return "arrow.left.right"
-        case .right: return "arrow.right.line"
+        case .left: return "arrow.left.to.line"
+        case .center: return "arrow.left.and.right"
+        case .right: return "arrow.right.to.line"
+        }
+    }
+}
+
+// MARK: - PrompterTextAlignment Enum
+enum PrompterTextAlignment: String, CaseIterable {
+    case left = "left"
+    case center = "center"
+    case right = "right"
+
+    var displayName: LocalizedStringKey {
+        switch self {
+        case .left: return "Left"
+        case .center: return "Center"
+        case .right: return "Right"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .left: return "text.alignleft"
+        case .center: return "text.aligncenter"
+        case .right: return "text.alignright"
+        }
+    }
+
+    var swiftUIAlignment: TextAlignment {
+        switch self {
+        case .left: return .leading
+        case .center: return .center
+        case .right: return .trailing
+        }
+    }
+
+    var frameAlignment: Alignment {
+        switch self {
+        case .left: return .leading
+        case .center: return .center
+        case .right: return .trailing
+        }
+    }
+}
+
+extension Font.Design {
+    var displayLocalizedName: LocalizedStringKey {
+        switch self {
+        case .default: return "Default"
+        case .serif: return "Serif"
+        case .rounded: return "Rounded"
+        case .monospaced: return "Monospaced"
+        @unknown default: return "Default"
         }
     }
 }
