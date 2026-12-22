@@ -5,6 +5,27 @@
 
 # NotchPrompter for macOS
 
+## O que muda em relação ao NotchPrompter original
+
+Este é um fork do [NotchPrompter](https://github.com/jpomykala/NotchPrompter), de Jakub Pomykała, voltado para reuniões e apresentações ao vivo. O botão da App Store logo abaixo baixa o app original. Para usar o que está descrito aqui, [compile este fork](#como-compilar).
+
+O que foi acrescentado:
+
+- Importação de apresentações (PPTX, PDF, TXT e MD) como roteiro, com um `[Slide N]` por slide.
+- "Seguir minha fala": o roteiro acompanha o que você lê em voz alta e espera quando você improvisa.
+- Sincronização com o slide aberto no PowerPoint ou no Keynote.
+- Gravação da pergunta, pelo áudio do computador ou pelo microfone, com a resposta do Claude no lugar do roteiro.
+- Respostas curtas para ler em voz alta, baseadas nos seus documentos, pela assinatura do Claude Code ou pela API.
+- Uma aba de perguntas previstas, para cadastrar as respostas que você já preparou.
+- Painel lateral e barra de ferramentas flutuante para controlar o prompter.
+- Um servidor MCP para preparar a reunião a partir de um chat do Claude.
+- Texto posicionado abaixo da câmera nos MacBooks com notch.
+- Compilação sem abrir o Xcode, com `./scripts/build-app.sh`.
+
+Também há correções na rolagem, nos atalhos globais, na opacidade e no ícone da barra de menus.
+
+A licença continua a mesma do original: uso não comercial (veja [LICENSE](LICENSE)).
+
 Super simple-to-use, always-on-top floating text prompter for macOS.
 Perfect for quick videos or keeping important text visible while you work.
 
@@ -23,17 +44,17 @@ Perfect for quick videos or keeping important text visible while you work.
 - [Multi-language support](https://simplelocalize.io/suggestions/?id=f1f11f9305dc44a2872b6a154dea6edc)
 - Custom position
 
-## Teleprompter para reuniões
+## Detalhes do fork
 
-Este fork acrescenta ao NotchPrompter funções para usar o prompter em reuniões e apresentações ao vivo.
-Tudo roda no Mac com frameworks da Apple; a única chamada externa é à API do Claude, para as respostas.
+O app usa os frameworks da Apple. A transcrição é feita no próprio Mac quando o idioma permite; caso contrário, passa pelo servidor da Apple. As respostas vêm do Claude, pelo Claude Code ou pela API.
 
-### O que foi adicionado
+### Como funciona
 
 - **Importar apresentação** (aba *Script*): PPTX (usa as notas do orador de cada slide; sem notas, o texto do slide), PDF (texto por página) e TXT/MD. O roteiro ganha um cabeçalho `[Slide N]` por slide.
 - **Seguir minha fala** (aba *Voice* ou menu da barra): o microfone é transcrito pelo reconhecimento de fala da Apple (no próprio Mac quando o idioma permite) e o prompter acompanha o trecho que você está lendo. As palavras já lidas ficam esmaecidas; se você improvisar, o prompter espera; para pular um trecho grande, continue lendo de onde quer ir e ele confirma o salto depois de umas dez palavras.
 - **Ouvir a reunião** (aba *Reunião*): captura o áudio do sistema (os outros participantes) com ScreenCaptureKit, sem o áudio do próprio app, e transcreve. Depois de ~1,2 s de silêncio a frase é fechada; se parecer uma pergunta (termina com "?" ou tem "como", "qual", "quanto", "por que", "vocês podem", "what", "how"...), o Claude responde sozinho (dá para desligar). Também há o botão **Responder a última fala** e um campo para digitar a pergunta.
-- **Respostas do Claude**, pela sua assinatura do Claude Code ou pela API, com base numa pasta de documentos sua (.txt, .md, .csv, .pdf, .docx, .pptx): um texto curto em primeira pessoa, para ler em voz alta, no jeito de falar do seu roteiro, com a fonte entre colchetes no fim, ou "Fora da base" quando a base não tem a resposta. O roteiro também entra na base, antes dos documentos. A resposta aparece numa faixa embaixo do prompter (oculta em gravações e compartilhamentos de tela, como o resto do prompter) e na lista da aba *Reunião*.
+- **Respostas do Claude**, pela sua assinatura do Claude Code ou pela API, com base numa pasta de documentos sua (.txt, .md, .csv, .pdf, .docx, .pptx): um texto curto em primeira pessoa, para ler em voz alta, no jeito de falar do seu roteiro, com a fonte entre colchetes no fim, ou "Fora da base" quando a base não tem a resposta. O roteiro também entra na base, antes dos documentos. A resposta aparece no prompter, no lugar do roteiro (R ou ⌃⌥R volta ao mesmo ponto), e na lista da aba *Reunião*. O prompter pode ser ocultado de gravações e compartilhamentos de tela.
+- **Gravar a pergunta** (botão do microfone no painel lateral ou ⌃⌥Q): grava o áudio do computador ou o microfone, para depois de alguns segundos de silêncio (ou num segundo clique) e envia ao Claude.
 
 ### Como compilar
 
